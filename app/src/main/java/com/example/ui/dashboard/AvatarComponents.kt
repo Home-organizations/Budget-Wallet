@@ -33,7 +33,7 @@ import java.io.File
 
 /**
  * Returns a click lambda that launches Android's Photo Picker (PickVisualMedia) with zero
- * storage permissions required on Android 13+, falling back to GetContent("image/*") if needed.
+ * storage permissions required on Android 13+, falling back to GetContent for images if needed.
  */
 @Composable
 fun rememberAvatarPickerLauncher(
