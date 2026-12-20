@@ -17,7 +17,9 @@ import com.example.util.formatCurrency
 import com.example.util.formatPercent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -48,6 +50,22 @@ class BudgetViewModel(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = true
         )
+
+    val localDisplayName: StateFlow<String> = preferences.localDisplayName
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = "مستخدم محلي"
+        )
+
+    val localSubtitle: StateFlow<String> = preferences.localSubtitle
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = "حساب محلي • اضغط لتعديل الاسم"
+        )
+
+    private var salaryWriteJob: Job? = null
 
     val allMonths: StateFlow<List<MonthEntity>> = repository.months
         .stateIn(
@@ -101,6 +119,14 @@ class BudgetViewModel(
         }
     }
 
+    fun updateLocalProfile(displayName: String, subtitle: String) {
+        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Updated local profile name")
+        viewModelScope.launch {
+            preferences.setLocalProfile(displayName, subtitle)
+            _snackbarMessage.value = "تم حفظ اسم الملف الشخصي"
+        }
+    }
+
     fun selectMonth(monthId: Long) {
         DiagnosticLogger.log(DiagnosticCategory.CLICK, "Selected month #$monthId")
         _activeMonthId.value = monthId
@@ -149,7 +175,9 @@ class BudgetViewModel(
 
     fun updateMonthlyIncome(amount: Double) {
         val monthId = _activeMonthId.value ?: return
-        viewModelScope.launch {
+        salaryWriteJob?.cancel()
+        salaryWriteJob = viewModelScope.launch {
+            delay(300L)
             repository.setMonthlyIncome(monthId, amount)
         }
     }

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -18,6 +19,8 @@ class PreferencesRepository(private val context: Context) {
     private object Keys {
         val DARK_THEME = booleanPreferencesKey("dark_theme")
         val ACTIVE_MONTH_ID = longPreferencesKey("active_month_id")
+        val LOCAL_DISPLAY_NAME = stringPreferencesKey("local_display_name")
+        val LOCAL_SUBTITLE = stringPreferencesKey("local_subtitle")
     }
 
     // Default theme is Dark Emerald & Navy as requested by the user.
@@ -29,6 +32,14 @@ class PreferencesRepository(private val context: Context) {
         prefs[Keys.ACTIVE_MONTH_ID]
     }
 
+    val localDisplayName: Flow<String> = context.asserPrefsDataStore.data.map { prefs ->
+        prefs[Keys.LOCAL_DISPLAY_NAME].orEmpty().ifBlank { "مستخدم محلي" }
+    }
+
+    val localSubtitle: Flow<String> = context.asserPrefsDataStore.data.map { prefs ->
+        prefs[Keys.LOCAL_SUBTITLE].orEmpty().ifBlank { "حساب محلي • اضغط لتعديل الاسم" }
+    }
+
     suspend fun setDarkTheme(isDark: Boolean) {
         context.asserPrefsDataStore.edit { prefs ->
             prefs[Keys.DARK_THEME] = isDark
@@ -38,6 +49,13 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setActiveMonthId(monthId: Long) {
         context.asserPrefsDataStore.edit { prefs ->
             prefs[Keys.ACTIVE_MONTH_ID] = monthId
+        }
+    }
+
+    suspend fun setLocalProfile(displayName: String, subtitle: String) {
+        context.asserPrefsDataStore.edit { prefs ->
+            prefs[Keys.LOCAL_DISPLAY_NAME] = displayName.trim().ifBlank { "مستخدم محلي" }
+            prefs[Keys.LOCAL_SUBTITLE] = subtitle.trim().ifBlank { "حساب محلي • اضغط لتعديل الاسم" }
         }
     }
 }

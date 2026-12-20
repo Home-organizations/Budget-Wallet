@@ -26,8 +26,10 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -35,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -78,6 +81,7 @@ fun SettingsScreen(
     isFirebaseReady: Boolean = true,
     crashCount: Int = 0,
     onOpenFaultPanel: () -> Unit = {},
+    onUpdateLocalProfile: (name: String, subtitle: String) -> Unit = { _, _ -> },
     allMonths: List<MonthEntity>,
     activeMonthId: Long?,
     onToggleDarkTheme: (Boolean) -> Unit,
@@ -93,6 +97,7 @@ fun SettingsScreen(
     val diag by DiagnosticLogger.snapshot.collectAsStateWithLifecycle()
     val updateState by AppUpdateManager.state.collectAsStateWithLifecycle()
     var showCreateMonthDialog by remember { mutableStateOf(false) }
+    var showEditProfileDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         DiagnosticLogger.refreshMemory()
@@ -202,13 +207,30 @@ fun SettingsScreen(
                             Text("تسجيل الخروج من حساب Google")
                         }
                     } else {
+                        OutlinedButton(
+                            onClick = { showEditProfileDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("edit_local_profile_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("تعديل الاسم وبيانات الحساب المحلي")
+                        }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                             color = AsserTheme.colors.inputBackground
                         ) {
                             Text(
-                                text = "يعمل التطبيق حالياً في الوضع المحلي بالكامل. لتفعيل تسجيل الدخول بحساب Google ومساعد Gemini أضف سر GOOGLE_SERVICES_JSON_BASE64 في GitHub Secrets.",
+                                text = "يعمل التطبيق حالياً في الوضع المحلي بالكامل. لتفعيل تسجيل الدخول بحساب Google ومساعد Gemini وتثبيت التحديثات فوق بعضها بدون حذف: أضف السرّين GOOGLE_SERVICES_JSON_BASE64 و DEBUG_KEYSTORE_BASE64 في GitHub Secrets.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AsserTheme.colors.gold,
                                 modifier = Modifier.padding(12.dp)
@@ -594,6 +616,61 @@ fun SettingsScreen(
             onCreate = { title, salary, clone ->
                 showCreateMonthDialog = false
                 onCreateMonth(title, salary, clone)
+            }
+        )
+    }
+
+    if (showEditProfileDialog) {
+        var nameInput by remember(userName) { mutableStateOf(userName) }
+        var subtitleInput by remember(userEmail) { mutableStateOf(userEmail) }
+
+        AlertDialog(
+            onDismissRequest = { showEditProfileDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "تعديل بيانات الحساب المحلي",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("الاسم المعروض") },
+                        placeholder = { Text("مثال: آسر / أحمد") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_name_input")
+                    )
+                    OutlinedTextField(
+                        value = subtitleInput,
+                        onValueChange = { subtitleInput = it },
+                        label = { Text("البريد أو الوصف (اختياري)") },
+                        placeholder = { Text("مثال: ميزانية البيت") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showEditProfileDialog = false
+                        onUpdateLocalProfile(nameInput, subtitleInput)
+                    },
+                    modifier = Modifier.testTag("save_profile_button")
+                ) {
+                    Text("حفظ")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditProfileDialog = false }) {
+                    Text("إلغاء")
+                }
             }
         )
     }

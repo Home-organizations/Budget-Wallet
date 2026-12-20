@@ -110,6 +110,7 @@ fun DashboardScreen(
     isFirebaseReady: Boolean = true,
     crashCount: Int = 0,
     onOpenFaultPanel: () -> Unit = {},
+    onEditProfileClick: () -> Unit = {},
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectMonth: (Long) -> Unit,
     onCreateMonth: (title: String, baseSalary: Double, cloneCurrent: Boolean) -> Unit,
@@ -176,6 +177,7 @@ fun DashboardScreen(
                 isFirebaseReady = isFirebaseReady,
                 crashCount = crashCount,
                 onOpenFaultPanel = onOpenFaultPanel,
+                onEditProfileClick = onEditProfileClick,
                 onToggleTheme = { onToggleDarkTheme(!isDarkTheme) }
             )
         }
@@ -394,6 +396,7 @@ private fun DashboardTopBar(
     isFirebaseReady: Boolean,
     crashCount: Int,
     onOpenFaultPanel: () -> Unit,
+    onEditProfileClick: () -> Unit,
     onToggleTheme: () -> Unit
 ) {
     Row(
@@ -406,7 +409,11 @@ private fun DashboardTopBar(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onEditProfileClick)
+                .padding(vertical = 2.dp)
         ) {
             Box {
                 if (!userAvatarUrl.isNullOrBlank()) {

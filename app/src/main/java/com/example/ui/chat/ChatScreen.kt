@@ -39,6 +39,7 @@ fun ChatScreen(
     sendState: ChatSendState,
     onSendMessage: (String) -> Unit,
     onClearHistory: () -> Unit,
+    isFirebaseReady: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -139,6 +140,7 @@ fun ChatScreen(
             messages = messages,
             sendState = sendState,
             onSendMessage = onSendMessage,
+            isFirebaseReady = isFirebaseReady,
             modifier = Modifier.weight(1f)
         )
     }

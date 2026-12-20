@@ -65,6 +65,7 @@ fun BudgetChatPanel(
     messages: List<ChatMessageEntity>,
     sendState: ChatSendState,
     onSendMessage: (String) -> Unit,
+    isFirebaseReady: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -87,6 +88,34 @@ fun BudgetChatPanel(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (!isFirebaseReady) {
+                item(key = "chat_firebase_notice") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = AsserTheme.colors.gold.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, AsserTheme.colors.gold.copy(alpha = 0.5f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Gemini AI و Google Sign-In غير مفعّلين في نسخة GitHub الحالية",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = AsserTheme.colors.gold
+                            )
+                            Text(
+                                text = "لتفعيل الشات الذكي وتسجيل الدخول بحساب جوجل وتثبيت التحديثات فوق بعضها بدون حذف: أضف السرّين GOOGLE_SERVICES_JSON_BASE64 و DEBUG_KEYSTORE_BASE64 في GitHub Secrets وأعد البناء.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
             if (messages.isEmpty()) {
                 item(key = "chat_empty") {
                     ChatEmptyState()
@@ -166,8 +195,9 @@ fun BudgetChatPanel(
                 onValueChange = { inputText = it },
                 placeholder = {
                     Text(
-                        text = "اكتب أمراً مثل: عدّل مصروف الأولاد إلى 5500 ج",
-                        style = MaterialTheme.typography.bodySmall
+                        text = "اكتب أمرك هنا (مثال: عدّل البيت إلى 5500 ج)",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1
                     )
                 },
                 maxLines = 3,
@@ -180,6 +210,7 @@ fun BudgetChatPanel(
                 ),
                 modifier = Modifier
                     .weight(1f)
+                    .padding(start = 2.dp)
                     .testTag("chat_message_input")
             )
 

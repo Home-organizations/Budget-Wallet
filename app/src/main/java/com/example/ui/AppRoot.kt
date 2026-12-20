@@ -190,8 +190,13 @@ private fun MainAuthenticatedShell(
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val chatSendState by viewModel.chatSendState.collectAsStateWithLifecycle()
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
+    val localDisplayName by viewModel.localDisplayName.collectAsStateWithLifecycle()
+    val localSubtitle by viewModel.localSubtitle.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val crashes by CrashReportManager.crashes.collectAsStateWithLifecycle()
+
+    val effectiveUserName = if (isFirebaseReady) userName else localDisplayName
+    val effectiveUserEmail = if (isFirebaseReady) userEmail else localSubtitle
 
     var currentTab by remember { mutableStateOf(AppTab.DASHBOARD) }
     var showQuickChatSheet by remember { mutableStateOf(false) }
@@ -292,7 +297,7 @@ private fun MainAuthenticatedShell(
     ) { innerPadding ->
         when (currentTab) {
             AppTab.DASHBOARD -> DashboardScreen(
-                userName = userName,
+                userName = effectiveUserName,
                 userAvatarUrl = userAvatarUrl,
                 summary = summary,
                 allMonths = allMonths,
@@ -300,6 +305,7 @@ private fun MainAuthenticatedShell(
                 isFirebaseReady = isFirebaseReady,
                 crashCount = crashes.size,
                 onOpenFaultPanel = { showFaultPanelSheet = true },
+                onEditProfileClick = { currentTab = AppTab.SETTINGS },
                 onToggleDarkTheme = viewModel::toggleDarkTheme,
                 onSelectMonth = viewModel::selectMonth,
                 onCreateMonth = { title, salary, clone ->
@@ -335,19 +341,21 @@ private fun MainAuthenticatedShell(
                 sendState = chatSendState,
                 onSendMessage = viewModel::sendChatMessage,
                 onClearHistory = viewModel::clearChatHistory,
+                isFirebaseReady = isFirebaseReady,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             )
 
             AppTab.SETTINGS -> SettingsScreen(
-                userName = userName,
-                userEmail = userEmail,
+                userName = effectiveUserName,
+                userEmail = effectiveUserEmail,
                 userAvatarUrl = userAvatarUrl,
                 isDarkTheme = isDarkTheme,
                 isFirebaseReady = isFirebaseReady,
                 crashCount = crashes.size,
                 onOpenFaultPanel = { showFaultPanelSheet = true },
+                onUpdateLocalProfile = viewModel::updateLocalProfile,
                 allMonths = allMonths,
                 activeMonthId = activeMonthId,
                 onToggleDarkTheme = viewModel::toggleDarkTheme,
@@ -408,6 +416,7 @@ private fun MainAuthenticatedShell(
                     messages = chatMessages,
                     sendState = chatSendState,
                     onSendMessage = viewModel::sendChatMessage,
+                    isFirebaseReady = isFirebaseReady,
                     modifier = Modifier.weight(1f)
                 )
             }
