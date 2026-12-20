@@ -418,10 +418,17 @@ class BudgetViewModel(
         }
     }
 
-    fun addSubItem(categoryId: Long, name: String, amount: Double, maxSlider: Double?, dueDate: Long? = null) {
+    fun addSubItem(
+        categoryId: Long,
+        name: String,
+        amount: Double,
+        maxSlider: Double?,
+        dueDate: Long? = null,
+        recurrenceMonths: Int = 1
+    ) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            repository.addSubItem(categoryId, name, amount, maxSlider, dueDate)
+            repository.addSubItem(categoryId, name, amount, maxSlider, dueDate, recurrenceMonths)
             _snackbarMessage.value = "تم إضافة «${name.trim()}»"
         }
     }
@@ -432,10 +439,17 @@ class BudgetViewModel(
         }
     }
 
-    fun updateSubItemDetails(itemId: Long, name: String, amount: Double, maxSlider: Double, dueDate: Long? = null) {
+    fun updateSubItemDetails(
+        itemId: Long,
+        name: String,
+        amount: Double,
+        maxSlider: Double,
+        dueDate: Long? = null,
+        recurrenceMonths: Int? = null
+    ) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            repository.updateSubItemDetails(itemId, name, amount, maxSlider, dueDate)
+            repository.updateSubItemDetails(itemId, name, amount, maxSlider, dueDate, recurrenceMonths)
             _snackbarMessage.value = "تم تحديث «${name.trim()}»"
         }
     }

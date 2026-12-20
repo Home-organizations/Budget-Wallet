@@ -94,12 +94,14 @@ import coil.compose.AsyncImage
 import com.example.data.local.BudgetSummary
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CategoryWithItems
+import com.example.data.local.ExpenseRecurrence
 import com.example.data.local.IncomeEntryEntity
 import com.example.data.local.MonthEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.SubItemEntity
 import com.example.data.local.effectivePaidAmount
 import com.example.data.local.paymentStatus
+import com.example.data.local.recurrence
 import com.example.data.local.remainingAmount
 import com.example.ui.diagnostics.BugQuickButton
 import com.example.ui.theme.AsserTheme
@@ -159,9 +161,9 @@ fun DashboardScreen(
     onAddCategory: (name: String, colorHex: String) -> Unit,
     onUpdateCategory: (id: Long, name: String, colorHex: String) -> Unit,
     onDeleteCategory: (Long) -> Unit,
-    onAddSubItem: (categoryId: Long, name: String, amount: Double, maxSlider: Double?, dueDate: Long?) -> Unit,
+    onAddSubItem: (categoryId: Long, name: String, amount: Double, maxSlider: Double?, dueDate: Long?, recurrenceMonths: Int) -> Unit,
     onUpdateSubItemAmount: (itemId: Long, amount: Double, currentMax: Double) -> Unit,
-    onUpdateSubItemDetails: (itemId: Long, name: String, amount: Double, maxSlider: Double, dueDate: Long?) -> Unit,
+    onUpdateSubItemDetails: (itemId: Long, name: String, amount: Double, maxSlider: Double, dueDate: Long?, recurrenceMonths: Int) -> Unit,
     onDeleteSubItem: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -486,9 +488,9 @@ fun DashboardScreen(
             categoryName = category.name,
             existingItem = null,
             onDismiss = { addingItemForCategory = null },
-            onSave = { name, amount, maxSlider, dueDate ->
+            onSave = { name, amount, maxSlider, dueDate, recurrenceMonths ->
                 addingItemForCategory = null
-                onAddSubItem(category.id, name, amount, maxSlider, dueDate)
+                onAddSubItem(category.id, name, amount, maxSlider, dueDate, recurrenceMonths)
             }
         )
     }
@@ -498,9 +500,9 @@ fun DashboardScreen(
             categoryName = category.name,
             existingItem = item,
             onDismiss = { editingItemPair = null },
-            onSave = { name, amount, maxSlider, dueDate ->
+            onSave = { name, amount, maxSlider, dueDate, recurrenceMonths ->
                 editingItemPair = null
-                onUpdateSubItemDetails(item.id, name, amount, maxSlider ?: item.maxSlider, dueDate)
+                onUpdateSubItemDetails(item.id, name, amount, maxSlider ?: item.maxSlider, dueDate, recurrenceMonths)
             }
         )
     }
@@ -1729,6 +1731,7 @@ private fun CategoryAccordionCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubItemRow(
     item: SubItemEntity,
@@ -1825,13 +1828,13 @@ private fun SubItemRow(
             }
         }
 
-        // Compact Payment Status & Due Date Pill Row
-        Row(
+        // Compact Payment Status, Recurrence Badge & Due Date Pill Row
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Surface(
                 onClick = onOpenPaymentDialog,
@@ -1849,9 +1852,7 @@ private fun SubItemRow(
                         PaymentStatus.UNPAID -> AsserTheme.colors.cardBorder
                     }
                 ),
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .testTag("payment_badge_${item.id}")
+                modifier = Modifier.testTag("payment_badge_${item.id}")
             ) {
                 val badgeText = when (payStatus) {
                     PaymentStatus.PAID -> {
@@ -1869,6 +1870,30 @@ private fun SubItemRow(
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // External Recurrence Badge (visible at a glance without opening edit dialog)
+            val rec = item.recurrence()
+            val recColor = when (rec) {
+                ExpenseRecurrence.ONE_TIME -> AsserTheme.colors.gold
+                ExpenseRecurrence.MONTHLY -> Color(0xFF3B82F6)
+                else -> Color(0xFF8B5CF6)
+            }
+            Surface(
+                onClick = onEdit,
+                shape = RoundedCornerShape(10.dp),
+                color = recColor.copy(alpha = 0.14f),
+                border = BorderStroke(0.8.dp, recColor.copy(alpha = 0.45f)),
+                modifier = Modifier.testTag("recurrence_badge_${item.id}")
+            ) {
+                Text(
+                    text = rec.shortBadgeAr,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = recColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    maxLines = 1
                 )
             }
 

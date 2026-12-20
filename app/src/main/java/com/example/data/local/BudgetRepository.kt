@@ -312,7 +312,10 @@ class BudgetRepository(
             )
         }
 
-        // Clone categories & sub-items with reset paid status and shifted dueDate
+        // Clone categories & sub-items with smart recurrence scheduling
+        val ymRegex = Regex("\\d{4}-\\d{2}")
+        val createdCatsByNormName = mutableMapOf<String, Long>()
+        val insertedItemKeys = mutableSetOf<Pair<String, String>>()
         val sourceCategories = dao.getCategoriesForMonth(sourceMonthId)
         for (cat in sourceCategories) {
             val newCatId = dao.insertCategory(
@@ -325,8 +328,29 @@ class BudgetRepository(
                     yearMonth = ym
                 )
             )
+            val normCat = normalizeArabic(cat.name)
+            createdCatsByNormName[normCat] = newCatId
+
             val sourceItems = dao.getSubItemsForCategory(cat.id)
             for (item in sourceItems) {
+                val rec = item.recurrenceMonths
+                if (rec == 0) {
+                    // One-time expense: never copy into future months
+                    continue
+                }
+                val anchor = item.recurrenceAnchorYearMonth
+                    ?.takeIf { ymRegex.matches(it) }
+                    ?: source.yearMonth
+                val shouldInclude = when (rec) {
+                    1 -> true
+                    2, 3, 4, 6, 12 -> {
+                        val diff = monthDiff(anchor, ym)
+                        diff > 0 && diff % rec == 0
+                    }
+                    else -> true
+                }
+                if (!shouldInclude) continue
+
                 val shiftedDueDate = item.dueDate?.let { shiftEpochMillisByMonths(it, deltaMonths) }
                 dao.insertSubItem(
                     SubItemEntity(
@@ -339,10 +363,70 @@ class BudgetRepository(
                         isMarkedPaid = false,
                         yearMonth = ym,
                         dueDate = shiftedDueDate,
-                        paidDate = null
+                        paidDate = null,
+                        recurrenceMonths = rec,
+                        recurrenceAnchorYearMonth = anchor
+                    )
+                )
+                insertedItemKeys.add(normCat to normalizeArabic(item.name))
+            }
+        }
+
+        // Smart multi-month scan: catch bi-monthly/quarterly/4m/6m/yearly items whose
+        // latest occurrence was in an earlier month (e.g., skipped in Jan, due again in Feb).
+        val priorCategories = dao.getCategoriesBeforeYearMonth(ym)
+        val priorCatById = priorCategories.associateBy { it.id }
+        val priorItems = dao.getSubItemsBeforeYearMonth(ym)
+        val seenPeriodicKeys = mutableSetOf<Pair<String, String>>()
+        val periodicIntervals = setOf(2, 3, 4, 6, 12)
+
+        for (item in priorItems) {
+            val cat = priorCatById[item.categoryId] ?: continue
+            val normCat = normalizeArabic(cat.name)
+            val key = normCat to normalizeArabic(item.name)
+            // priorItems are ordered DESC by yearMonth/id so first match is the latest occurrence.
+            if (!seenPeriodicKeys.add(key)) continue
+            if (key in insertedItemKeys) continue
+            val rec = item.recurrenceMonths
+            if (rec !in periodicIntervals) continue
+
+            val anchor = item.recurrenceAnchorYearMonth
+                ?.takeIf { ymRegex.matches(it) }
+                ?: item.yearMonth
+            val diffFromAnchor = monthDiff(anchor, ym)
+            if (diffFromAnchor <= 0 || diffFromAnchor % rec != 0) continue
+
+            val targetCatId = createdCatsByNormName.getOrPut(normCat) {
+                dao.insertCategory(
+                    CategoryEntity(
+                        monthId = newMonthId,
+                        name = cat.name,
+                        colorHex = cat.colorHex,
+                        sortOrder = createdCatsByNormName.size,
+                        isExpanded = cat.isExpanded,
+                        yearMonth = ym
                     )
                 )
             }
+            val itemDeltaMonths = monthDiff(item.yearMonth, ym)
+            val shiftedDueDate = item.dueDate?.let { shiftEpochMillisByMonths(it, itemDeltaMonths) }
+            dao.insertSubItem(
+                SubItemEntity(
+                    categoryId = targetCatId,
+                    name = item.name,
+                    amount = item.amount,
+                    maxSlider = item.maxSlider,
+                    sortOrder = item.sortOrder,
+                    paidAmount = 0.0,
+                    isMarkedPaid = false,
+                    yearMonth = ym,
+                    dueDate = shiftedDueDate,
+                    paidDate = null,
+                    recurrenceMonths = rec,
+                    recurrenceAnchorYearMonth = anchor
+                )
+            )
+            insertedItemKeys.add(key)
         }
         DiagnosticLogger.log(
             DiagnosticCategory.DB,
@@ -457,13 +541,15 @@ class BudgetRepository(
         name: String,
         amount: Double,
         maxSlider: Double? = null,
-        dueDate: Long? = null
+        dueDate: Long? = null,
+        recurrenceMonths: Int = 1
     ): Long = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val safeAmount = max(0.0, amount)
         val computedMax = computeSliderMax(safeAmount, maxSlider)
         val existing = dao.getSubItemsForCategory(categoryId)
         val yearMonth = dao.getCategoryById(categoryId)?.yearMonth.orEmpty()
+        val anchor = yearMonth.ifBlank { currentYearMonth() }
         val id = dao.insertSubItem(
             SubItemEntity(
                 categoryId = categoryId,
@@ -472,12 +558,14 @@ class BudgetRepository(
                 maxSlider = computedMax,
                 sortOrder = existing.size,
                 yearMonth = yearMonth,
-                dueDate = dueDate
+                dueDate = dueDate,
+                recurrenceMonths = recurrenceMonths,
+                recurrenceAnchorYearMonth = anchor
             )
         )
         DiagnosticLogger.log(
             DiagnosticCategory.DB,
-            "Added sub-item: $name (${formatCurrency(safeAmount)})",
+            "Added sub-item: $name (${formatCurrency(safeAmount)}, rec=$recurrenceMonths)",
             System.currentTimeMillis() - start
         )
         id
@@ -501,7 +589,8 @@ class BudgetRepository(
         name: String,
         amount: Double,
         maxSlider: Double,
-        dueDate: Long? = null
+        dueDate: Long? = null,
+        recurrenceMonths: Int? = null
     ) = withContext(Dispatchers.IO) {
         val safeAmount = max(0.0, amount)
         val safeMax = max(max(safeAmount, maxSlider), 100.0)
@@ -511,8 +600,24 @@ class BudgetRepository(
             existing.isMarkedPaid -> safeAmount
             else -> existing.paidAmount.coerceIn(0.0, safeAmount)
         }
-        dao.updateSubItemDetailsAndPaid(itemId, name.trim(), safeAmount, safeMax, nextPaid, dueDate)
-        DiagnosticLogger.log(DiagnosticCategory.DB, "Updated sub-item: $name")
+        val finalRec = recurrenceMonths ?: existing?.recurrenceMonths ?: 1
+        val finalAnchor = when {
+            existing == null -> currentYearMonth()
+            existing.recurrenceMonths != finalRec || existing.recurrenceAnchorYearMonth.isNullOrBlank() ->
+                existing.yearMonth.ifBlank { currentYearMonth() }
+            else -> existing.recurrenceAnchorYearMonth
+        }
+        dao.updateSubItemDetailsAndPaid(
+            itemId = itemId,
+            name = name.trim(),
+            amount = safeAmount,
+            maxSlider = safeMax,
+            paidAmount = nextPaid,
+            dueDate = dueDate,
+            recurrenceMonths = finalRec,
+            recurrenceAnchorYearMonth = finalAnchor
+        )
+        DiagnosticLogger.log(DiagnosticCategory.DB, "Updated sub-item: $name (rec=$finalRec)")
     }
 
     suspend fun updateSubItemDueDate(itemId: Long, dueDate: Long?) = withContext(Dispatchers.IO) {
@@ -625,6 +730,16 @@ class BudgetRepository(
                 val topCats = s.categories.sortedByDescending { it.totalAmount }.take(3)
                     .joinToString("، ") { "${it.category.name}: ${formatCurrency(it.totalAmount)}" }
                 sb.appendLine("  أبرز الأقسام: $topCats")
+            }
+            val oneTimeSum = items.filter { it.recurrenceMonths == 0 }.sumOf { it.amount }
+            val periodicItems = items.filter { it.recurrenceMonths in setOf(2, 3, 4, 6, 12) }
+            if (oneTimeSum > 0.0 || periodicItems.isNotEmpty()) {
+                val parts = mutableListOf<String>()
+                if (oneTimeSum > 0.0) parts.add("مرة واحدة: ${formatCurrency(oneTimeSum)}")
+                if (periodicItems.isNotEmpty()) {
+                    parts.add("دورية: " + periodicItems.joinToString("، ") { "${it.name} (${it.recurrence().shortBadgeAr})" })
+                }
+                sb.appendLine("  تصنيف التكرار: ${parts.joinToString(" | ")}")
             }
         }
         sb.toString().trim()
@@ -743,7 +858,8 @@ class BudgetRepository(
                     }
                 }
                 val dueText = item.dueDate?.let { " | استحقاق: ${formatFullArabicDate(it)}" }.orEmpty()
-                sb.appendLine("  * ${item.name}: ${formatCurrency(item.amount)} — [$pStatus]$dueText")
+                val recLabel = item.recurrence().shortBadgeAr
+                sb.appendLine("  * ${item.name}: ${formatCurrency(item.amount)} — [$pStatus | $recLabel]$dueText")
             }
         }
         return sb.toString()
@@ -827,6 +943,8 @@ class BudgetRepository(
                             put("isMarkedPaid", item.isMarkedPaid)
                             put("dueDate", item.dueDate ?: JSONObject.NULL)
                             put("paidDate", item.paidDate ?: JSONObject.NULL)
+                            put("recurrenceMonths", item.recurrenceMonths)
+                            put("recurrenceAnchorYearMonth", item.recurrenceAnchorYearMonth ?: JSONObject.NULL)
                         }
                     )
                 }
@@ -876,7 +994,7 @@ class BudgetRepository(
 
         val root = JSONObject().apply {
             put("app", "AsserWallet")
-            put("backupVersion", 2)
+            put("backupVersion", 3)
             put("exportedAtMs", System.currentTimeMillis())
             put("months", monthsArray)
             put("chatMessages", chatArray)
@@ -982,6 +1100,16 @@ class BudgetRepository(
                             val itPaid = if (itMarkedPaid) itAmount else rawPaid.coerceIn(0.0, itAmount)
                             val dueDate = itObj.optNullableLong("dueDate")
                             val paidDate = itObj.optNullableLong("paidDate")
+                            val recMonths = if (itObj.has("recurrenceMonths") && !itObj.isNull("recurrenceMonths")) {
+                                itObj.optInt("recurrenceMonths", 1)
+                            } else {
+                                1
+                            }
+                            val recAnchor = if (itObj.has("recurrenceAnchorYearMonth") && !itObj.isNull("recurrenceAnchorYearMonth")) {
+                                itObj.optString("recurrenceAnchorYearMonth").takeIf { it.matches(Regex("\\d{4}-\\d{2}")) }
+                            } else {
+                                resolvedYm
+                            }
                             itemsList.add(
                                 BackupSubItemData(
                                     name = itName,
@@ -991,7 +1119,9 @@ class BudgetRepository(
                                     paidAmount = itPaid,
                                     isMarkedPaid = itMarkedPaid,
                                     dueDate = dueDate,
-                                    paidDate = paidDate
+                                    paidDate = paidDate,
+                                    recurrenceMonths = recMonths,
+                                    recurrenceAnchorYearMonth = recAnchor
                                 )
                             )
                             totalItems++

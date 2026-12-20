@@ -16,7 +16,9 @@ data class BackupSubItemData(
     val paidAmount: Double,
     val isMarkedPaid: Boolean,
     val dueDate: Long? = null,
-    val paidDate: Long? = null
+    val paidDate: Long? = null,
+    val recurrenceMonths: Int = 1,
+    val recurrenceAnchorYearMonth: String? = null
 )
 
 data class BackupCategoryData(
@@ -193,6 +195,12 @@ interface BudgetDao {
     )
     suspend fun getSubItemsForMonth(monthId: Long): List<SubItemEntity>
 
+    @Query("SELECT * FROM categories WHERE yearMonth != '' AND yearMonth < :targetYearMonth ORDER BY yearMonth DESC, sortOrder ASC, id ASC")
+    suspend fun getCategoriesBeforeYearMonth(targetYearMonth: String): List<CategoryEntity>
+
+    @Query("SELECT * FROM sub_items WHERE yearMonth != '' AND yearMonth < :targetYearMonth ORDER BY yearMonth DESC, id DESC")
+    suspend fun getSubItemsBeforeYearMonth(targetYearMonth: String): List<SubItemEntity>
+
     @Query("SELECT * FROM sub_items WHERE id = :itemId LIMIT 1")
     suspend fun getSubItemById(itemId: Long): SubItemEntity?
 
@@ -205,14 +213,16 @@ interface BudgetDao {
     @Query("UPDATE sub_items SET amount = :amount, maxSlider = :maxSlider, paidAmount = :paidAmount WHERE id = :itemId")
     suspend fun updateSubItemAmountAndPaid(itemId: Long, amount: Double, maxSlider: Double, paidAmount: Double)
 
-    @Query("UPDATE sub_items SET name = :name, amount = :amount, maxSlider = :maxSlider, paidAmount = :paidAmount, dueDate = :dueDate WHERE id = :itemId")
+    @Query("UPDATE sub_items SET name = :name, amount = :amount, maxSlider = :maxSlider, paidAmount = :paidAmount, dueDate = :dueDate, recurrenceMonths = :recurrenceMonths, recurrenceAnchorYearMonth = :recurrenceAnchorYearMonth WHERE id = :itemId")
     suspend fun updateSubItemDetailsAndPaid(
         itemId: Long,
         name: String,
         amount: Double,
         maxSlider: Double,
         paidAmount: Double,
-        dueDate: Long?
+        dueDate: Long?,
+        recurrenceMonths: Int,
+        recurrenceAnchorYearMonth: String?
     )
 
     @Query("UPDATE sub_items SET paidAmount = :paidAmount, isMarkedPaid = :isMarkedPaid, paidDate = :paidDate WHERE id = :itemId")
@@ -318,7 +328,9 @@ interface BudgetDao {
                             isMarkedPaid = item.isMarkedPaid,
                             yearMonth = month.yearMonth,
                             dueDate = item.dueDate,
-                            paidDate = item.paidDate
+                            paidDate = item.paidDate,
+                            recurrenceMonths = item.recurrenceMonths,
+                            recurrenceAnchorYearMonth = item.recurrenceAnchorYearMonth ?: month.yearMonth
                         )
                     )
                 }

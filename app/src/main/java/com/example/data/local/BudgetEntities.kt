@@ -93,7 +93,9 @@ data class SubItemEntity(
     val isMarkedPaid: Boolean = false,
     val yearMonth: String = "",
     val dueDate: Long? = null,
-    val paidDate: Long? = null
+    val paidDate: Long? = null,
+    val recurrenceMonths: Int = 1,
+    val recurrenceAnchorYearMonth: String? = null
 )
 
 @Entity(tableName = "chat_messages")

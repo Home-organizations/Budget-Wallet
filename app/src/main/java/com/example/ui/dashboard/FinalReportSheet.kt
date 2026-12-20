@@ -64,10 +64,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BudgetSummary
+import com.example.data.local.CategoryWithItems
 import com.example.data.local.PaymentStatus
 import com.example.data.local.SubItemEntity
 import com.example.data.local.effectivePaidAmount
 import com.example.data.local.paymentStatus
+import com.example.data.local.recurrence
 import com.example.data.local.remainingAmount
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
@@ -206,7 +208,7 @@ fun FinalReportSheet(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    val text = buildShareableReportText(summary)
+                                    val text = buildShareableReportText(summary, filteredCategories, selectedFilter.labelAr)
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     cm?.setPrimaryClip(ClipData.newPlainText("AsserWallet Final Report", text))
                                     notice = "تم نسخ التقرير النهائي."
@@ -227,7 +229,7 @@ fun FinalReportSheet(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    val text = buildShareableReportText(summary)
+                                    val text = buildShareableReportText(summary, filteredCategories, selectedFilter.labelAr)
                                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_SUBJECT, "التقرير النهائي - ${summary.month.title}")
@@ -418,7 +420,17 @@ fun FinalReportSheet(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
-                            ReportSimpleRow("الراتب الشهري الأساسي", formatCurrency(summary.baseSalary), MaterialTheme.colorScheme.primary)
+                            val salaryStatusLabel = if (summary.month.salaryReceived) {
+                                val dt = summary.month.salaryReceivedDate?.let { " • نزل ${formatShortArabicDate(it)}" }.orEmpty()
+                                "الراتب الشهري الأساسي (تم الاستلام$dt)"
+                            } else {
+                                "الراتب الشهري الأساسي (لم ينزل بعد)"
+                            }
+                            ReportSimpleRow(
+                                salaryStatusLabel,
+                                formatCurrency(summary.baseSalary),
+                                if (summary.month.salaryReceived) AsserTheme.colors.surplus else MaterialTheme.colorScheme.primary
+                            )
                             if (summary.incomeEntries.isEmpty()) {
                                 Text(
                                     text = "لا توجد مبالغ دخل إضافية مسجلة لهذا الشهر.",
@@ -440,27 +452,39 @@ fun FinalReportSheet(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = AsserTheme.colors.gold.copy(alpha = 0.16f)
+                                                color = (if (entry.isReceived) AsserTheme.colors.surplus else AsserTheme.colors.gold).copy(alpha = 0.16f)
                                             ) {
                                                 Text(
                                                     text = entry.type,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = AsserTheme.colors.gold,
+                                                    color = if (entry.isReceived) AsserTheme.colors.surplus else AsserTheme.colors.gold,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
                                             }
-                                            Text(
-                                                text = entry.name,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = entry.name,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = if (entry.isReceived) {
+                                                        val dt = entry.receivedDate?.let { " • نزل ${formatShortArabicDate(it)}" }.orEmpty()
+                                                        "تم الاستلام$dt"
+                                                    } else {
+                                                        "متوقع / لم يُستلم"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (entry.isReceived) AsserTheme.colors.surplus else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                         Text(
                                             text = formatCurrency(entry.amount),
                                             style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = TABULAR_NUMS),
                                             fontWeight = FontWeight.Bold,
-                                            color = AsserTheme.colors.gold
+                                            color = if (entry.isReceived) AsserTheme.colors.surplus else AsserTheme.colors.gold
                                         )
                                     }
                                 }
@@ -586,13 +610,18 @@ fun FinalReportSheet(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                                val subText = when (status) {
-                                                    PaymentStatus.PAID -> "تم الدفع بالكامل"
+                                                val subBase = when (status) {
+                                                    PaymentStatus.PAID -> {
+                                                        val pd = item.paidDate?.let { " (${formatShortArabicDate(it)})" }.orEmpty()
+                                                        "تم الدفع بالكامل$pd"
+                                                    }
                                                     PaymentStatus.PARTIAL -> "مدفوع ${formatCurrency(item.effectivePaidAmount())} • متبقي ${formatCurrency(item.remainingAmount())}"
                                                     PaymentStatus.UNPAID -> "غير مدفوع • متبقي ${formatCurrency(item.amount)}"
                                                 }
+                                                val recPart = item.recurrence().shortBadgeAr
+                                                val duePart = item.dueDate?.let { " • استحقاق: ${formatShortArabicDate(it)}" }.orEmpty()
                                                 Text(
-                                                    text = subText,
+                                                    text = "$subBase • $recPart$duePart",
                                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
                                                     color = statusColor
                                                 )
@@ -687,12 +716,16 @@ private fun ReportSimpleRow(
     }
 }
 
-private fun buildShareableReportText(summary: BudgetSummary): String {
+private fun buildShareableReportText(
+    summary: BudgetSummary,
+    filteredCategories: List<CategoryWithItems>,
+    filterLabel: String
+): String {
     val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
     val sb = StringBuilder()
     sb.appendLine("التقرير النهائي لميزانية AsserWallet")
     sb.appendLine("الدورة: ${summary.month.title} (${summary.month.yearMonth})")
-    sb.appendLine("الحالة: ${if (summary.month.isClosed) "مقفل" else "مفتوح"}")
+    sb.appendLine("الحالة: ${if (summary.month.isClosed) "مقفل" else "مفتوح"} | الفلتر: $filterLabel")
     sb.appendLine("التاريخ: $dateStr")
     sb.appendLine("--------------------------")
     val salaryStatus = if (summary.month.salaryReceived) {
@@ -720,19 +753,24 @@ private fun buildShareableReportText(summary: BudgetSummary): String {
     sb.appendLine("$statusLabel: ${formatCurrency(summary.surplusOrDeficit, showPositiveSign = true)} (${formatPercent(summary.ratioPercent)})")
     sb.appendLine("المتبقي حالياً بعد المدفوع: ${formatCurrency(summary.cashOnHandAfterPaid, showPositiveSign = true)}")
     sb.appendLine("--------------------------")
-    summary.categories.forEach { cw ->
-        sb.appendLine("• ${cw.category.name} (${formatCurrency(cw.paidAmount)} / ${formatCurrency(cw.totalAmount)})")
-        cw.items.forEach { item ->
-            val badge = when (item.paymentStatus()) {
-                PaymentStatus.PAID -> {
-                    val pd = item.paidDate?.let { " ${formatShortArabicDate(it)}" }.orEmpty()
-                    "✔️ مدفوع$pd"
+    if (filteredCategories.isEmpty()) {
+        sb.appendLine("لا توجد بنود مطابقة للفلتر ($filterLabel).")
+    } else {
+        filteredCategories.forEach { cw ->
+            sb.appendLine("• ${cw.category.name} (${formatCurrency(cw.paidAmount)} / ${formatCurrency(cw.totalAmount)})")
+            cw.items.forEach { item ->
+                val badge = when (item.paymentStatus()) {
+                    PaymentStatus.PAID -> {
+                        val pd = item.paidDate?.let { " ${formatShortArabicDate(it)}" }.orEmpty()
+                        "✔️ مدفوع$pd"
+                    }
+                    PaymentStatus.PARTIAL -> "جزئي (مدفوع ${formatCurrency(item.effectivePaidAmount())} • متبقي ${formatCurrency(item.remainingAmount())})"
+                    PaymentStatus.UNPAID -> "غير مدفوع"
                 }
-                PaymentStatus.PARTIAL -> "جزئي (مدفوع ${formatCurrency(item.effectivePaidAmount())} • متبقي ${formatCurrency(item.remainingAmount())})"
-                PaymentStatus.UNPAID -> "غير مدفوع"
+                val recStr = item.recurrence().shortBadgeAr
+                val dueStr = item.dueDate?.let { " | استحقاق: ${formatFullArabicDate(it)}" }.orEmpty()
+                sb.appendLine("  - ${item.name}: ${formatCurrency(item.amount)} [$badge • $recStr]$dueStr")
             }
-            val dueStr = item.dueDate?.let { " | استحقاق: ${formatFullArabicDate(it)}" }.orEmpty()
-            sb.appendLine("  - ${item.name}: ${formatCurrency(item.amount)} [$badge]$dueStr")
         }
     }
     return sb.toString()

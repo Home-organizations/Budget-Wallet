@@ -8,6 +8,28 @@ enum class PaymentStatus(val labelAr: String) {
     PAID("تم الدفع")
 }
 
+enum class ExpenseRecurrence(
+    val months: Int,
+    val labelAr: String,
+    val shortBadgeAr: String
+) {
+    MONTHLY(1, "مكرر شهرياً", "مكرر شهرياً"),
+    ONE_TIME(0, "مرة واحدة فقط (غير مكرر)", "مرة واحدة فقط"),
+    EVERY_2_MONTHS(2, "كل شهرين (شهر أه وشهر لا)", "كل شهرين"),
+    EVERY_3_MONTHS(3, "كل 3 شهور", "كل 3 شهور"),
+    EVERY_4_MONTHS(4, "كل 4 شهور", "كل 4 شهور"),
+    EVERY_6_MONTHS(6, "كل 6 شهور", "كل 6 شهور"),
+    YEARLY(12, "سنوياً (كل 12 شهر)", "سنوياً");
+
+    companion object {
+        fun fromMonths(months: Int): ExpenseRecurrence {
+            return entries.firstOrNull { it.months == months } ?: MONTHLY
+        }
+    }
+}
+
+fun SubItemEntity.recurrence(): ExpenseRecurrence = ExpenseRecurrence.fromMonths(recurrenceMonths)
+
 val PRESET_INCOME_TYPES = listOf(
     "حافز عمل",
     "مكافأة / بونص",

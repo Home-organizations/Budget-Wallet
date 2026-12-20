@@ -28,6 +28,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,8 +53,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CategoryEntity
+import com.example.data.local.ExpenseRecurrence
 import com.example.data.local.MonthEntity
 import com.example.data.local.SubItemEntity
+import com.example.data.local.recurrence
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.PresetCategoryColors
 import com.example.util.formatCurrency
@@ -173,12 +179,13 @@ fun CategoryEditorDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubItemEditorDialog(
     categoryName: String,
     existingItem: SubItemEntity?,
     onDismiss: () -> Unit,
-    onSave: (name: String, amount: Double, maxSlider: Double?, dueDate: Long?) -> Unit
+    onSave: (name: String, amount: Double, maxSlider: Double?, dueDate: Long?, recurrenceMonths: Int) -> Unit
 ) {
     var name by remember(existingItem) { mutableStateOf(existingItem?.name.orEmpty()) }
     var amountText by remember(existingItem) {
@@ -193,6 +200,10 @@ fun SubItemEditorDialog(
     }
     var dueDate by remember(existingItem) { mutableStateOf(existingItem?.dueDate) }
     var showDueDatePicker by remember { mutableStateOf(false) }
+    var selectedRecurrence by remember(existingItem) {
+        mutableStateOf(existingItem?.recurrence() ?: ExpenseRecurrence.MONTHLY)
+    }
+    var recurrenceMenuExpanded by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -245,6 +256,42 @@ fun SubItemEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                // Recurrence / Frequency Dropdown (تكرار الالتزام)
+                ExposedDropdownMenuBox(
+                    expanded = recurrenceMenuExpanded,
+                    onExpandedChange = { recurrenceMenuExpanded = !recurrenceMenuExpanded },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    @Suppress("DEPRECATION")
+                    OutlinedTextField(
+                        value = selectedRecurrence.labelAr,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("تكرار الالتزام") },
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = recurrenceMenuExpanded)
+                        },
+                        modifier = Modifier
+                            .menuAnchor()
+                            .fillMaxWidth()
+                            .testTag("subitem_recurrence_dropdown")
+                    )
+                    ExposedDropdownMenu(
+                        expanded = recurrenceMenuExpanded,
+                        onDismissRequest = { recurrenceMenuExpanded = false }
+                    ) {
+                        ExpenseRecurrence.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.labelAr) },
+                                onClick = {
+                                    selectedRecurrence = option
+                                    recurrenceMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
                 OutlinedButton(
                     onClick = { showDueDatePicker = true },
                     modifier = Modifier.fillMaxWidth(),
@@ -269,7 +316,7 @@ fun SubItemEditorDialog(
                     val amount = parseLocalizedDouble(amountText) ?: 0.0
                     val maxSlider = parseLocalizedDouble(maxSliderText)
                     if (name.isNotBlank()) {
-                        onSave(name.trim(), amount, maxSlider, dueDate)
+                        onSave(name.trim(), amount, maxSlider, dueDate, selectedRecurrence.months)
                     }
                 },
                 enabled = name.isNotBlank(),

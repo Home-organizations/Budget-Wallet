@@ -24,6 +24,7 @@ import com.example.data.local.CategoryWithItems
 import com.example.data.local.PaymentStatus
 import com.example.data.local.effectivePaidAmount
 import com.example.data.local.paymentStatus
+import com.example.data.local.recurrence
 import com.example.data.local.remainingAmount
 import com.example.util.formatCurrency
 import com.example.util.formatFullArabicDate
@@ -408,7 +409,8 @@ object ReportImageRenderer {
             }
         }
         val duePart = item.dueDate?.let { " • استحقاق: ${formatFullArabicDate(it)}" }.orEmpty()
-        return "$statusPart$duePart"
+        val recPart = item.recurrence().shortBadgeAr
+        return "$statusPart • $recPart$duePart"
     }
 
     private fun drawKpiTile(
