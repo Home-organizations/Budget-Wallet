@@ -6,7 +6,6 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.pm.PackageInfoCompat
 import com.example.BuildConfig
-import com.example.auth.isFirebaseReady
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,8 +42,7 @@ data class ApkIdentityInfo(
     val versionName: String,
     val versionCode: Long,
     val sha1Fingerprint: String,
-    val sha256Fingerprint: String,
-    val firebaseReady: Boolean
+    val sha256Fingerprint: String
 )
 
 /**
@@ -156,8 +154,7 @@ object CrashReportManager {
             versionName = versionName,
             versionCode = versionCode,
             sha1Fingerprint = sha1,
-            sha256Fingerprint = sha256,
-            firebaseReady = isFirebaseReady(context)
+            sha256Fingerprint = sha256
         )
     }
 
@@ -174,7 +171,7 @@ object CrashReportManager {
         sb.appendLine("Version: v${identity.versionName} (versionCode=${identity.versionCode})")
         sb.appendLine("Signing SHA-1: ${identity.sha1Fingerprint}")
         sb.appendLine("Signing SHA-256: ${identity.sha256Fingerprint}")
-        sb.appendLine("Firebase Configured: ${identity.firebaseReady}")
+        sb.appendLine("Mode: Standalone (Local Room + Direct Gemini REST API)")
         sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
         sb.appendLine("Memory: ${diag.usedHeapMb}/${diag.maxHeapMb} MB | DB ops=${diag.totalDbOps} (avg ${diag.avgDbLatencyMs}ms) | AI calls=${diag.totalAiCalls} (last ${diag.lastAiLatencyMs ?: "-"}ms) | Clicks=${diag.totalClicks} | Jank=${diag.jankFrameCount}")
         if (userNote.isNotBlank()) {

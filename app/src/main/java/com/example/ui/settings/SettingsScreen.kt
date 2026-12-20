@@ -1,9 +1,12 @@
 package com.example.ui.settings
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,20 +21,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,15 +65,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.example.BuildConfig
+import com.example.data.ai.DEFAULT_GEMINI_MODEL
+import com.example.data.ai.SUGGESTED_GEMINI_MODELS
 import com.example.data.local.MonthEntity
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
@@ -70,15 +87,25 @@ import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
 import com.example.updater.AppUpdateManager
 import com.example.util.formatCurrency
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
     userName: String,
     userEmail: String,
-    userAvatarUrl: String?,
     isDarkTheme: Boolean,
-    isFirebaseReady: Boolean = true,
+    geminiApiKey: String = "",
+    geminiModel: String = DEFAULT_GEMINI_MODEL,
+    onSaveGeminiSettings: (apiKey: String, model: String) -> Unit = { _, _ -> },
+    onClearGeminiApiKey: () -> Unit = {},
+    onExportBackupJson: suspend () -> Result<String> = { Result.failure(IllegalStateException("غير متاح")) },
+    onImportBackupJson: (String) -> Unit = {},
+    onNotifyMessage: (String) -> Unit = {},
     crashCount: Int = 0,
     onOpenFaultPanel: () -> Unit = {},
     onUpdateLocalProfile: (name: String, subtitle: String) -> Unit = { _, _ -> },
@@ -89,7 +116,6 @@ fun SettingsScreen(
     onCreateMonth: (title: String, baseSalary: Double, cloneCurrent: Boolean) -> Unit,
     onDeleteMonth: (Long) -> Unit,
     onRestoreDefaultDecember: () -> Unit,
-    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -98,6 +124,64 @@ fun SettingsScreen(
     val updateState by AppUpdateManager.state.collectAsStateWithLifecycle()
     var showCreateMonthDialog by remember { mutableStateOf(false) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
+
+    // Gemini Settings State
+    var apiKeyInput by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
+    var modelInput by remember(geminiModel) { mutableStateOf(geminiModel) }
+    var showApiKey by remember { mutableStateOf(false) }
+
+    // JSON Backup Import Confirmation State
+    var pendingImportJson by remember { mutableStateOf<String?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val exportResult = onExportBackupJson()
+            exportResult.onSuccess { jsonText ->
+                val writeOk = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(jsonText.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("تعذر فتح ملف الحفظ")
+                    }
+                }
+                if (writeOk.isSuccess) {
+                    onNotifyMessage("تم تصدير النسخة الاحتياطية (JSON) بنجاح")
+                } else {
+                    onNotifyMessage("فشل حفظ ملف النسخة الاحتياطية: ${writeOk.exceptionOrNull()?.localizedMessage ?: "خطأ"}")
+                }
+            }.onFailure { err ->
+                onNotifyMessage("تعذر تجهيز النسخة الاحتياطية: ${err.localizedMessage ?: "خطأ"}")
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    } ?: error("تعذر قراءة الملف المختار")
+                }
+            }
+            readResult.onSuccess { text ->
+                if (text.isBlank()) {
+                    onNotifyMessage("الملف المختار فارغ.")
+                } else {
+                    pendingImportJson = text
+                }
+            }.onFailure { err ->
+                onNotifyMessage("فشل قراءة ملف النسخة الاحتياطية: ${err.localizedMessage ?: "خطأ"}")
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         DiagnosticLogger.refreshMemory()
@@ -119,7 +203,7 @@ fun SettingsScreen(
             )
         }
 
-        // Google Account Card
+        // Local Profile Card
         item(key = "account_card") {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -135,43 +219,31 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (!userAvatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = userAvatarUrl,
-                                contentDescription = "صورة الحساب",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(CircleShape)
-                                    .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                            )
-                        } else {
-                            Surface(
-                                modifier = Modifier.size(54.dp),
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = userName.take(1).ifBlank { "أ" },
-                                        style = MaterialTheme.typography.titleLarge,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                        Surface(
+                            modifier = Modifier.size(54.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = userName.take(1).ifBlank { "أ" },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = userName.ifBlank { "مستخدم Google" },
+                                text = userName.ifBlank { "مستخدم محلي" },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = userEmail.ifBlank { "حساب Google مرتبط" },
+                                text = userEmail.ifBlank { "حساب محلي مستقل" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -185,56 +257,290 @@ fun SettingsScreen(
                         }
                     }
 
-                    if (isFirebaseReady) {
-                        OutlinedButton(
-                            onClick = onSignOut,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("sign_out_button"),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = AsserTheme.colors.deficit
-                            ),
-                            border = BorderStroke(1.dp, AsserTheme.colors.deficit.copy(alpha = 0.5f)),
-                            shape = RoundedCornerShape(14.dp)
+                    OutlinedButton(
+                        onClick = { showEditProfileDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("edit_local_profile_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("تعديل الاسم وبيانات الحساب المحلي")
+                    }
+                }
+            }
+        }
+
+        // Direct Gemini API Key Card
+        item(key = "gemini_api_card") {
+            val isConfigured = geminiApiKey.isNotBlank()
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (isConfigured) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else AsserTheme.colors.cardBorder
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.Logout,
+                                imageVector = Icons.Outlined.AutoAwesome,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                tint = AsserTheme.colors.gold
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("تسجيل الخروج من حساب Google")
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { showEditProfileDialog = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("edit_local_profile_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("تعديل الاسم وبيانات الحساب المحلي")
+                            Column {
+                                Text(
+                                    text = "مساعد Gemini الذكي (مباشر)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "بدون Firebase • المفتاح يُحفظ مشفّراً على جهازك فقط",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = AsserTheme.colors.inputBackground
+                            shape = RoundedCornerShape(99.dp),
+                            color = if (isConfigured) {
+                                AsserTheme.colors.surplusBackground
+                            } else {
+                                AsserTheme.colors.gold.copy(alpha = 0.14f)
+                            }
                         ) {
-                            Text(
-                                text = "يعمل التطبيق حالياً في الوضع المحلي بالكامل. لتفعيل تسجيل الدخول بحساب Google ومساعد Gemini وتثبيت التحديثات فوق بعضها بدون حذف: أضف السرّين GOOGLE_SERVICES_JSON_BASE64 و DEBUG_KEYSTORE_BASE64 في GitHub Secrets.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AsserTheme.colors.gold,
-                                modifier = Modifier.padding(12.dp)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (isConfigured) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        tint = AsserTheme.colors.surplus,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isConfigured) "مفعّل" else "غير مُعدّ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isConfigured) AsserTheme.colors.surplus else AsserTheme.colors.gold
+                                )
+                            }
+                        }
+                    }
+
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = { apiKeyInput = it },
+                            label = { Text("Gemini API Key") },
+                            placeholder = { Text("AIza...") },
+                            singleLine = true,
+                            visualTransformation = if (showApiKey) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Key,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) {
+                                            Icons.Outlined.VisibilityOff
+                                        } else {
+                                            Icons.Outlined.Visibility
+                                        },
+                                        contentDescription = if (showApiKey) "إخفاء المفتاح" else "إظهار المفتاح"
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gemini_api_key_input"),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
+
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        OutlinedTextField(
+                            value = modelInput,
+                            onValueChange = { modelInput = it },
+                            label = { Text("Gemini Model") },
+                            placeholder = { Text(DEFAULT_GEMINI_MODEL) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gemini_model_input"),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SUGGESTED_GEMINI_MODELS.forEach { suggested ->
+                            FilterChip(
+                                selected = modelInput.trim() == suggested,
+                                onClick = { modelInput = suggested },
+                                label = {
+                                    Text(
+                                        text = suggested,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { onSaveGeminiSettings(apiKeyInput, modelInput) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_gemini_settings_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("حفظ إعدادات Gemini")
+                        }
+                        if (isConfigured) {
+                            OutlinedButton(
+                                onClick = {
+                                    apiKeyInput = ""
+                                    onClearGeminiApiKey()
+                                },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("clear_gemini_key_button"),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = AsserTheme.colors.deficit
+                                ),
+                                border = BorderStroke(1.dp, AsserTheme.colors.deficit.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("مسح")
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "يمكنك إنشاء مفتاح مجاني من Google AI Studio (aistudio.google.com/apikey) ولصقه هنا. يُحفظ المفتاح مشفراً عبر Android Keystore ولا يتم تضمينه في ملفات النسخ الاحتياطي.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Local JSON Backup & Restore Card
+        item(key = "backup_card") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, AsserTheme.colors.cardBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Backup,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "النسخ الاحتياطي والاستعادة (JSON)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "حفظ واسترجاع كل الدورات والبنود والدخول الإضافية بضغطة واحدة (بدون مفتاح API).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                                exportBackupLauncher.launch("AsserWallet-backup-$dateStamp.json")
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_backup_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("تصدير JSON")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("import_backup_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Upload,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("استيراد JSON")
                         }
                     }
                 }
@@ -669,6 +975,42 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showEditProfileDialog = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    pendingImportJson?.let { jsonPayload ->
+        AlertDialog(
+            onDismissRequest = { pendingImportJson = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "تأكيد استيراد النسخة الاحتياطية",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "سيتم استبدال الدورات الشهرية والبنود والدخول الإضافية الحالية بالبيانات الموجودة في الملف المختار. هل تريد المتابعة؟",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingImportJson = null
+                        onImportBackupJson(jsonPayload)
+                    },
+                    modifier = Modifier.testTag("confirm_import_backup_button")
+                ) {
+                    Text("استيراد واستبدال")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportJson = null }) {
                     Text("إلغاء")
                 }
             }

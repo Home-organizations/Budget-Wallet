@@ -4,43 +4,32 @@ import android.util.Log
 import com.example.data.local.ChatMessageEntity
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
-import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.URLEncoder
 
 private const val TAG = "BudgetAiService"
-private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+const val FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
+val SUGGESTED_GEMINI_MODELS = listOf(
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite"
+)
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
+private const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+private const val CONNECT_TIMEOUT_MS = 15_000
+private const val READ_TIMEOUT_MS = 35_000
+
+class MissingGeminiApiKeyException : IllegalStateException(
+    "أضف مفتاح Gemini API من الإعدادات لتفعيل مساعد الميزانية الذكي."
 )
 
 enum class BudgetToolType {
@@ -70,6 +59,11 @@ data class AiBudgetResult(
     val latencyMs: Long
 )
 
+private class GeminiHttpException(
+    val statusCode: Int,
+    val errorBody: String
+) : IOException("Gemini API HTTP $statusCode: $errorBody")
+
 private val SYSTEM_INSTRUCTION_TEXT = """
 أنت مساعد إدارة الميزانية المنزلية داخل تطبيق AsserWallet.
 قواعد الأسلوب الصارمة (إلزامية):
@@ -93,94 +87,27 @@ private val SYSTEM_INSTRUCTION_TEXT = """
 لا تخترع بنوداً أو أرقاماً غير موجودة في حالة الميزانية المرفقة.
 """.trimIndent()
 
+/**
+ * Connects directly to the Gemini REST API using the user's on-device API key.
+ * Zero Firebase / google-services.json dependency required.
+ */
 class BudgetAiService {
 
-    private val responseSchema = Schema.obj(
-        properties = mapOf(
-            "reply" to Schema.string(description = "Concise, professional Arabic reply with zero honorifics or flattery"),
-            "actions" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "type" to Schema.enumeration(
-                            values = listOf(
-                                "setMonthlyIncome",
-                                "setExtraIncentives",
-                                "updateSubItemAmount",
-                                "adjustSubItemAmount",
-                                "addSubItem",
-                                "deleteSubItem",
-                                "addCategory",
-                                "getBudgetSummary"
-                            ),
-                            description = "Action tool name to execute against local Room database"
-                        ),
-                        "itemName" to Schema.string(description = "Target or new sub-item label", nullable = true),
-                        "categoryName" to Schema.string(description = "Target or new category name", nullable = true),
-                        "amount" to Schema.double(description = "Absolute amount in EGP", nullable = true),
-                        "delta" to Schema.double(description = "Relative adjustment amount (+/-) in EGP", nullable = true),
-                        "colorHex" to Schema.string(description = "Hex color for new category like #14B8A6", nullable = true)
-                    ),
-                    optionalProperties = listOf("itemName", "categoryName", "amount", "delta", "colorHex")
-                ),
-                description = "Zero or more mutations to execute immediately on the local budget database"
-            )
-        )
-    )
-
-    private fun createConfig(level: ThinkingLevel) = generationConfig {
-        responseMimeType = "application/json"
-        responseSchema = this@BudgetAiService.responseSchema
-        maxOutputTokens = 4096
-        thinkingConfig = thinkingConfig {
-            thinkingLevel = level
-        }
-    }
-
-    private fun buildModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = createConfig(level),
-            systemInstruction = content { text(SYSTEM_INSTRUCTION_TEXT) }
-        )
-
-    private val primaryModel by lazy {
-        // gemini-4-hydrogen rejects MINIMAL with HTTP 400; LOW minimizes latency safely.
-        buildModel(PRIMARY_MODEL, ThinkingLevel.LOW)
-    }
-
-    private val fallbackModel by lazy {
-        buildModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
-    }
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
-    }
-
     suspend fun processBudgetMessage(
+        apiKey: String,
+        modelName: String,
         userMessage: String,
         budgetSnapshotText: String,
         recentHistory: List<ChatMessageEntity>
     ): AiBudgetResult {
-        try {
-            FirebaseApp.getInstance()
-        } catch (_: IllegalStateException) {
-            throw IllegalStateException(
-                "مساعد Gemini غير مفعّل في هذه النسخة لأن ملف google-services.json غير مضاف. أضف سر GOOGLE_SERVICES_JSON_BASE64 في GitHub Secrets وأعد البناء لتشغيل المساعد."
-            )
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            throw MissingGeminiApiKeyException()
         }
+
+        val primaryModel = normalizeModelName(modelName)
         val startMs = System.currentTimeMillis()
-        var modelUsed = PRIMARY_MODEL
+        var modelUsed = primaryModel
 
         val historyText = if (recentHistory.isEmpty()) {
             "لا توجد رسائل سابقة."
@@ -202,39 +129,42 @@ $historyText
 $userMessage
         """.trimIndent()
 
+        val requestPayload = buildRequestBody(fullPrompt)
+
         val rawJson = try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                streamJson(primaryModel, fullPrompt)
-            }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; falling back to $FALLBACK_MODEL", e)
-            modelUsed = FALLBACK_MODEL
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                streamJson(fallbackModel, fullPrompt)
-            }
+            callGeminiRest(cleanKey, primaryModel, requestPayload)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
+            val shouldFallback = primaryModel != FALLBACK_GEMINI_MODEL && isTransientFailure(e)
+            if (!shouldFallback) {
                 DiagnosticLogger.log(
                     DiagnosticCategory.ERROR,
-                    "AI call failed ($PRIMARY_MODEL): ${e.localizedMessage}",
+                    "AI call failed ($primaryModel): ${e.localizedMessage}",
                     System.currentTimeMillis() - startMs
                 )
-                throw e
+                throw IllegalStateException(formatUserErrorMessage(e, primaryModel), e)
             }
-            Log.w(TAG, "Primary model transient error; falling back to $FALLBACK_MODEL", e)
-            modelUsed = FALLBACK_MODEL
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                streamJson(fallbackModel, fullPrompt)
+            Log.w(TAG, "Primary model $primaryModel failed transiently; falling back to $FALLBACK_GEMINI_MODEL", e)
+            modelUsed = FALLBACK_GEMINI_MODEL
+            try {
+                callGeminiRest(cleanKey, FALLBACK_GEMINI_MODEL, requestPayload)
+            } catch (fallbackErr: CancellationException) {
+                throw fallbackErr
+            } catch (fallbackErr: Exception) {
+                DiagnosticLogger.log(
+                    DiagnosticCategory.ERROR,
+                    "AI fallback failed ($FALLBACK_GEMINI_MODEL): ${fallbackErr.localizedMessage}",
+                    System.currentTimeMillis() - startMs
+                )
+                throw IllegalStateException(formatUserErrorMessage(fallbackErr, FALLBACK_GEMINI_MODEL), fallbackErr)
             }
         }
 
         val latency = System.currentTimeMillis() - startMs
         DiagnosticLogger.log(
             DiagnosticCategory.AI,
-            "Gemini response via $modelUsed (${rawJson.length} chars)",
+            "Gemini REST response via $modelUsed (${rawJson.length} chars)",
             latency
         )
 
@@ -246,15 +176,199 @@ $userMessage
         return parsed.copy(modelUsed = modelUsed, latencyMs = latency)
     }
 
-    private suspend fun streamJson(model: GenerativeModel, prompt: String): String {
+    private suspend fun callGeminiRest(
+        apiKey: String,
+        modelName: String,
+        payloadJson: String
+    ): String = withContext(Dispatchers.IO) {
+        val encodedModel = URLEncoder.encode(modelName, "UTF-8")
+        val endpoint = URL("$GEMINI_API_BASE/$encodedModel:generateContent")
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("x-goog-api-key", apiKey)
+            }
+
+            connection.outputStream.use { out ->
+                out.write(payloadJson.toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+            if (code !in 200..299) {
+                throw GeminiHttpException(code, body)
+            }
+
+            extractTextFromGeminiResponse(body)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun buildRequestBody(prompt: String): String {
+        val actionTypeEnum = JSONArray(
+            listOf(
+                "setMonthlyIncome",
+                "setExtraIncentives",
+                "updateSubItemAmount",
+                "adjustSubItemAmount",
+                "addSubItem",
+                "deleteSubItem",
+                "addCategory",
+                "getBudgetSummary"
+            )
+        )
+
+        val actionProperties = JSONObject().apply {
+            put(
+                "type",
+                JSONObject()
+                    .put("type", "STRING")
+                    .put("enum", actionTypeEnum)
+                    .put("description", "Action tool name to execute against local Room database")
+            )
+            put("itemName", JSONObject().put("type", "STRING").put("nullable", true))
+            put("categoryName", JSONObject().put("type", "STRING").put("nullable", true))
+            put("amount", JSONObject().put("type", "NUMBER").put("nullable", true))
+            put("delta", JSONObject().put("type", "NUMBER").put("nullable", true))
+            put("colorHex", JSONObject().put("type", "STRING").put("nullable", true))
+        }
+
+        val responseSchema = JSONObject().apply {
+            put("type", "OBJECT")
+            put(
+                "properties",
+                JSONObject()
+                    .put(
+                        "reply",
+                        JSONObject()
+                            .put("type", "STRING")
+                            .put("description", "Concise, professional Arabic reply with zero honorifics or flattery")
+                    )
+                    .put(
+                        "actions",
+                        JSONObject()
+                            .put("type", "ARRAY")
+                            .put(
+                                "items",
+                                JSONObject()
+                                    .put("type", "OBJECT")
+                                    .put("properties", actionProperties)
+                                    .put("required", JSONArray(listOf("type")))
+                            )
+                    )
+            )
+            put("required", JSONArray(listOf("reply", "actions")))
+        }
+
+        return JSONObject().apply {
+            put(
+                "systemInstruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", SYSTEM_INSTRUCTION_TEXT))
+                )
+            )
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("responseSchema", responseSchema)
+                    .put("maxOutputTokens", 4096)
+                    .put("temperature", 0.2)
+            )
+        }.toString()
+    }
+
+    private fun extractTextFromGeminiResponse(responseBody: String): String {
+        val root = JSONObject(responseBody)
+        val candidates = root.optJSONArray("candidates")
+        if (candidates == null || candidates.length() == 0) {
+            val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason", "")
+            if (!blockReason.isNullOrBlank()) {
+                throw IllegalStateException("تم رفض الطلب من سياسة الأمان ($blockReason).")
+            }
+            return ""
+        }
+        val first = candidates.optJSONObject(0) ?: return ""
+        val parts = first.optJSONObject("content")?.optJSONArray("parts") ?: return ""
         val buffer = StringBuilder()
-        model.generateContentStream(prompt).collect { chunk ->
-            val delta = chunk.text
-            if (!delta.isNullOrEmpty()) {
-                buffer.append(delta)
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            // Skip any internal thought parts if a thinking model emits them.
+            if (part.optBoolean("thought", false)) continue
+            val text = part.optString("text", "")
+            if (text.isNotEmpty()) {
+                buffer.append(text)
             }
         }
-        return buffer.toString()
+        return stripMarkdownCodeFences(buffer.toString())
+    }
+
+    private fun stripMarkdownCodeFences(raw: String): String {
+        var text = raw.trim()
+        if (text.startsWith("```")) {
+            val firstNewline = text.indexOf('\n')
+            if (firstNewline >= 0) {
+                text = text.substring(firstNewline + 1)
+            }
+            if (text.endsWith("```")) {
+                text = text.removeSuffix("```")
+            }
+        }
+        return text.trim()
+    }
+
+    private fun isTransientFailure(e: Exception): Boolean {
+        return when (e) {
+            is SocketTimeoutException -> true
+            is GeminiHttpException -> e.statusCode in setOf(429, 500, 503, 504)
+            else -> false
+        }
+    }
+
+    private fun formatUserErrorMessage(e: Exception, modelName: String): String {
+        if (e is SocketTimeoutException) {
+            return "انتهت مهلة الاتصال بخادم Gemini. تحقق من الإنترنت وحاول مجدداً."
+        }
+        if (e is GeminiHttpException) {
+            val apiMsg = runCatching {
+                JSONObject(e.errorBody).optJSONObject("error")?.optString("message", "").orEmpty()
+            }.getOrDefault("")
+            return when (e.statusCode) {
+                400 -> "طلب غير صالح أو اسم النموذج «$modelName» غير مدعوم. راجع الإعدادات.${if (apiMsg.isNotBlank()) "\n($apiMsg)" else ""}"
+                401, 403 -> "مفتاح Gemini API غير صحيح أو غير مصرّح له. تحقق من المفتاح في الإعدادات."
+                404 -> "النموذج «$modelName» غير متوفر. جرّب $DEFAULT_GEMINI_MODEL أو $FALLBACK_GEMINI_MODEL من الإعدادات."
+                429 -> "تم تجاوز حد الطلبات (Quota/Rate Limit) لمفتاح API مؤقتاً. حاول بعد قليل."
+                500, 503, 504 -> "خدمة Gemini مزدحمة مؤقتاً (HTTP ${e.statusCode}). حاول مرة أخرى."
+                else -> "فشل الاتصال بـ Gemini (HTTP ${e.statusCode}).${if (apiMsg.isNotBlank()) "\n$apiMsg" else ""}"
+            }
+        }
+        return e.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: "تعذر الاتصال بمساعد Gemini. تحقق من الإنترنت وإعدادات المفتاح."
+    }
+
+    private fun normalizeModelName(raw: String): String {
+        return raw.trim()
+            .removePrefix("models/")
+            .ifBlank { DEFAULT_GEMINI_MODEL }
     }
 
     private fun parseAiResponse(rawJson: String): AiBudgetResult {
@@ -297,7 +411,7 @@ $userMessage
         return AiBudgetResult(
             reply = cleanedReply,
             actions = actions,
-            modelUsed = PRIMARY_MODEL,
+            modelUsed = DEFAULT_GEMINI_MODEL,
             latencyMs = 0L
         )
     }

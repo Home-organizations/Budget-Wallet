@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.ai.DEFAULT_GEMINI_MODEL
 import com.example.data.local.BudgetSummary
 import com.example.data.local.ChatMessageEntity
 import com.example.ui.theme.AsserTheme
@@ -39,7 +40,9 @@ fun ChatScreen(
     sendState: ChatSendState,
     onSendMessage: (String) -> Unit,
     onClearHistory: () -> Unit,
-    isFirebaseReady: Boolean = true,
+    hasGeminiApiKey: Boolean,
+    geminiModel: String = DEFAULT_GEMINI_MODEL,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -79,7 +82,11 @@ fun ChatScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "تحكم مباشر في الأرقام والبنود داخل قاعدة الجهاز",
+                                text = if (hasGeminiApiKey) {
+                                    "متصل مباشرة عبر Gemini API ($geminiModel)"
+                                } else {
+                                    "تحكم مباشر في الأرقام والبنود داخل قاعدة الجهاز"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -140,7 +147,8 @@ fun ChatScreen(
             messages = messages,
             sendState = sendState,
             onSendMessage = onSendMessage,
-            isFirebaseReady = isFirebaseReady,
+            hasGeminiApiKey = hasGeminiApiKey,
+            onOpenSettings = onOpenSettings,
             modifier = Modifier.weight(1f)
         )
     }

@@ -6,11 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.BudgetAiService
 import com.example.data.ai.BudgetToolAction
 import com.example.data.ai.BudgetToolType
+import com.example.data.ai.DEFAULT_GEMINI_MODEL
+import com.example.data.ai.MissingGeminiApiKeyException
 import com.example.data.local.BudgetRepository
 import com.example.data.local.BudgetSummary
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.MonthEntity
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.SecureKeyStore
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
 import com.example.util.formatCurrency
@@ -32,12 +35,14 @@ import kotlinx.coroutines.launch
 sealed interface ChatSendState {
     data object Idle : ChatSendState
     data object Sending : ChatSendState
+    data object MissingApiKey : ChatSendState
     data class Error(val message: String) : ChatSendState
 }
 
 class BudgetViewModel(
     private val repository: BudgetRepository,
     private val preferences: PreferencesRepository,
+    private val secureKeyStore: SecureKeyStore? = null,
     private val aiService: BudgetAiService = BudgetAiService()
 ) : ViewModel() {
 
@@ -63,6 +68,16 @@ class BudgetViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = "حساب محلي • اضغط لتعديل الاسم"
+        )
+
+    private val _geminiApiKey = MutableStateFlow(secureKeyStore?.getGeminiApiKey().orEmpty())
+    val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
+
+    val geminiModel: StateFlow<String> = preferences.geminiModel
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = DEFAULT_GEMINI_MODEL
         )
 
     private var salaryWriteJob: Job? = null
@@ -124,6 +139,62 @@ class BudgetViewModel(
         viewModelScope.launch {
             preferences.setLocalProfile(displayName, subtitle)
             _snackbarMessage.value = "تم حفظ اسم الملف الشخصي"
+        }
+    }
+
+    fun saveGeminiSettings(apiKey: String, model: String) {
+        val cleanedKey = apiKey.trim()
+        val cleanedModel = model.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
+        secureKeyStore?.saveGeminiApiKey(cleanedKey)
+        _geminiApiKey.value = cleanedKey
+        if (cleanedKey.isNotEmpty() && _chatSendState.value is ChatSendState.MissingApiKey) {
+            _chatSendState.value = ChatSendState.Idle
+        }
+        viewModelScope.launch {
+            preferences.setGeminiModel(cleanedModel)
+            _snackbarMessage.value = if (cleanedKey.isNotEmpty()) {
+                "تم حفظ مفتاح Gemini API والنموذج ($cleanedModel)"
+            } else {
+                "تم حفظ النموذج ($cleanedModel) بدون مفتاح API"
+            }
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        secureKeyStore?.clearGeminiApiKey()
+        _geminiApiKey.value = ""
+        _snackbarMessage.value = "تم حذف مفتاح Gemini API من الجهاز"
+    }
+
+    suspend fun exportBackupJson(): Result<String> {
+        return try {
+            Result.success(repository.exportBackupJson())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("BudgetViewModel", "Backup export failed", e)
+            Result.failure(e)
+        }
+    }
+
+    fun notifyMessage(message: String) {
+        _snackbarMessage.value = message
+    }
+
+    fun importBackupJson(rawJson: String) {
+        viewModelScope.launch {
+            try {
+                val stats = repository.importBackupJson(rawJson)
+                _activeMonthId.value = stats.activeMonthId
+                preferences.setActiveMonthId(stats.activeMonthId)
+                _snackbarMessage.value = "تمت الاستعادة: ${stats.monthsCount} دورة، ${stats.itemsCount} بند، ${stats.incomeEntriesCount} دخل إضافي"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("BudgetViewModel", "Backup import failed", e)
+                _snackbarMessage.value = e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "تعذر استيراد ملف النسخة الاحتياطية."
+            }
         }
     }
 
@@ -304,6 +375,13 @@ class BudgetViewModel(
         val monthId = _activeMonthId.value ?: return
         if (text.isEmpty() || _chatSendState.value is ChatSendState.Sending) return
 
+        val apiKey = _geminiApiKey.value.trim()
+        if (apiKey.isEmpty()) {
+            _chatSendState.value = ChatSendState.MissingApiKey
+            _snackbarMessage.value = "أضف مفتاح Gemini API من الإعدادات أولاً"
+            return
+        }
+
         DiagnosticLogger.log(DiagnosticCategory.CLICK, "Sent AI chat prompt (${text.length} chars)")
         _chatSendState.value = ChatSendState.Sending
 
@@ -316,6 +394,8 @@ class BudgetViewModel(
                 val snapshotText = repository.formatSummaryForPrompt(currentSummary)
 
                 val result = aiService.processBudgetMessage(
+                    apiKey = apiKey,
+                    modelName = geminiModel.value,
                     userMessage = text,
                     budgetSnapshotText = snapshotText,
                     recentHistory = recentHistory
@@ -350,6 +430,9 @@ class BudgetViewModel(
                     actionsSummary = summaryChip
                 )
                 _chatSendState.value = ChatSendState.Idle
+            } catch (_: MissingGeminiApiKeyException) {
+                _chatSendState.value = ChatSendState.MissingApiKey
+                _snackbarMessage.value = "أضف مفتاح Gemini API من الإعدادات أولاً"
             } catch (e: TimeoutCancellationException) {
                 Log.e("BudgetViewModel", "AI chat timed out", e)
                 val msg = "انتهت مهلة الاتصال بالمساعد. تحقق من الشبكة وأعد المحاولة."

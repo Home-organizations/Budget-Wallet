@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.ai.DEFAULT_GEMINI_MODEL
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -21,6 +22,7 @@ class PreferencesRepository(private val context: Context) {
         val ACTIVE_MONTH_ID = longPreferencesKey("active_month_id")
         val LOCAL_DISPLAY_NAME = stringPreferencesKey("local_display_name")
         val LOCAL_SUBTITLE = stringPreferencesKey("local_subtitle")
+        val GEMINI_MODEL = stringPreferencesKey("gemini_model")
     }
 
     // Default theme is Dark Emerald & Navy as requested by the user.
@@ -40,6 +42,10 @@ class PreferencesRepository(private val context: Context) {
         prefs[Keys.LOCAL_SUBTITLE].orEmpty().ifBlank { "حساب محلي • اضغط لتعديل الاسم" }
     }
 
+    val geminiModel: Flow<String> = context.asserPrefsDataStore.data.map { prefs ->
+        prefs[Keys.GEMINI_MODEL].orEmpty().ifBlank { DEFAULT_GEMINI_MODEL }
+    }
+
     suspend fun setDarkTheme(isDark: Boolean) {
         context.asserPrefsDataStore.edit { prefs ->
             prefs[Keys.DARK_THEME] = isDark
@@ -56,6 +62,12 @@ class PreferencesRepository(private val context: Context) {
         context.asserPrefsDataStore.edit { prefs ->
             prefs[Keys.LOCAL_DISPLAY_NAME] = displayName.trim().ifBlank { "مستخدم محلي" }
             prefs[Keys.LOCAL_SUBTITLE] = subtitle.trim().ifBlank { "حساب محلي • اضغط لتعديل الاسم" }
+        }
+    }
+
+    suspend fun setGeminiModel(model: String) {
+        context.asserPrefsDataStore.edit { prefs ->
+            prefs[Keys.GEMINI_MODEL] = model.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
         }
     }
 }

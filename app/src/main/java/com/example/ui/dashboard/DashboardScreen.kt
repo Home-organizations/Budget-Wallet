@@ -107,7 +107,6 @@ fun DashboardScreen(
     summary: BudgetSummary?,
     allMonths: List<MonthEntity>,
     isDarkTheme: Boolean,
-    isFirebaseReady: Boolean = true,
     crashCount: Int = 0,
     onOpenFaultPanel: () -> Unit = {},
     onEditProfileClick: () -> Unit = {},
@@ -174,7 +173,6 @@ fun DashboardScreen(
                 userName = userName,
                 userAvatarUrl = userAvatarUrl,
                 isDarkTheme = isDarkTheme,
-                isFirebaseReady = isFirebaseReady,
                 crashCount = crashCount,
                 onOpenFaultPanel = onOpenFaultPanel,
                 onEditProfileClick = onEditProfileClick,
@@ -393,7 +391,6 @@ private fun DashboardTopBar(
     userName: String,
     userAvatarUrl: String?,
     isDarkTheme: Boolean,
-    isFirebaseReady: Boolean,
     crashCount: Int,
     onOpenFaultPanel: () -> Unit,
     onEditProfileClick: () -> Unit,
@@ -448,23 +445,23 @@ private fun DashboardTopBar(
                         .size(12.dp)
                         .align(Alignment.BottomStart)
                         .clip(CircleShape)
-                        .background(if (isFirebaseReady) AsserTheme.colors.surplus else AsserTheme.colors.gold)
+                        .background(AsserTheme.colors.surplus)
                         .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
                 )
             }
 
             Column {
                 Text(
-                    text = userName.ifBlank { if (isFirebaseReady) "حساب Google" else "مستخدم محلي" },
+                    text = userName.ifBlank { "مستخدم محلي" },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (isFirebaseReady) "AsserWallet • متصل وحفظ محلي" else "AsserWallet • وضع محلي",
+                    text = "AsserWallet • محلي 100%",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isFirebaseReady) MaterialTheme.colorScheme.primary else AsserTheme.colors.gold,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

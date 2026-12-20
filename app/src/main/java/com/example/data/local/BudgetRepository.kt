@@ -12,7 +12,18 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.max
+
+data class BackupImportStats(
+    val activeMonthId: Long,
+    val monthsCount: Int,
+    val categoriesCount: Int,
+    val itemsCount: Int,
+    val incomeEntriesCount: Int,
+    val chatMessagesCount: Int
+)
 
 class BudgetRepository(
     private val dao: BudgetDao
@@ -507,5 +518,239 @@ class BudgetRepository(
         }
         val suggested = (amount * 2.0).coerceAtLeast(1000.0)
         return kotlin.math.ceil(suggested / 500.0) * 500.0
+    }
+
+    // Local JSON Backup & Restore (excludes Gemini API key for safety)
+    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val months = dao.getAllMonths().sortedBy { it.createdAt }
+        val monthsArray = JSONArray()
+
+        for (month in months) {
+            val incomeEntries = dao.getIncomeEntriesForMonth(month.id)
+            val incomeArray = JSONArray()
+            for (entry in incomeEntries) {
+                incomeArray.put(
+                    JSONObject().apply {
+                        put("name", entry.name)
+                        put("type", entry.type)
+                        put("amount", entry.amount)
+                        put("createdAt", entry.createdAt)
+                    }
+                )
+            }
+
+            val categories = dao.getCategoriesForMonth(month.id)
+            val categoriesArray = JSONArray()
+            for (cat in categories) {
+                val items = dao.getSubItemsForCategory(cat.id)
+                val itemsArray = JSONArray()
+                for (item in items) {
+                    itemsArray.put(
+                        JSONObject().apply {
+                            put("name", item.name)
+                            put("amount", item.amount)
+                            put("maxSlider", item.maxSlider)
+                            put("sortOrder", item.sortOrder)
+                            put("paidAmount", item.paidAmount)
+                            put("isMarkedPaid", item.isMarkedPaid)
+                        }
+                    )
+                }
+                categoriesArray.put(
+                    JSONObject().apply {
+                        put("name", cat.name)
+                        put("colorHex", cat.colorHex)
+                        put("sortOrder", cat.sortOrder)
+                        put("isExpanded", cat.isExpanded)
+                        put("items", itemsArray)
+                    }
+                )
+            }
+
+            monthsArray.put(
+                JSONObject().apply {
+                    put("title", month.title)
+                    put("monthlyIncome", month.monthlyIncome)
+                    if (month.extraIncentives != null) {
+                        put("extraIncentives", month.extraIncentives)
+                    } else {
+                        put("extraIncentives", JSONObject.NULL)
+                    }
+                    put("createdAt", month.createdAt)
+                    put("incomeEntries", incomeArray)
+                    put("categories", categoriesArray)
+                }
+            )
+        }
+
+        val chatMessages = dao.getAllChatMessages()
+        val chatArray = JSONArray()
+        for (msg in chatMessages) {
+            chatArray.put(
+                JSONObject().apply {
+                    put("role", msg.role)
+                    put("content", msg.content)
+                    if (msg.actionsSummary != null) {
+                        put("actionsSummary", msg.actionsSummary)
+                    } else {
+                        put("actionsSummary", JSONObject.NULL)
+                    }
+                    put("isError", msg.isError)
+                    put("timestampMs", msg.timestampMs)
+                }
+            )
+        }
+
+        val root = JSONObject().apply {
+            put("app", "AsserWallet")
+            put("backupVersion", 1)
+            put("exportedAtMs", System.currentTimeMillis())
+            put("months", monthsArray)
+            put("chatMessages", chatArray)
+        }
+
+        DiagnosticLogger.log(
+            DiagnosticCategory.DB,
+            "Exported JSON backup (${months.size} months)",
+            System.currentTimeMillis() - start
+        )
+        root.toString(2)
+    }
+
+    suspend fun importBackupJson(rawJson: String): BackupImportStats = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val root = try {
+            JSONObject(rawJson)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("ملف النسخة الاحتياطية غير صالح (صيغة JSON غير صحيحة).", e)
+        }
+
+        val monthsArray = root.optJSONArray("months")
+            ?: throw IllegalArgumentException("ملف النسخة الاحتياطية لا يحتوي على بيانات الدورات الشهرية (months).")
+        if (monthsArray.length() == 0) {
+            throw IllegalArgumentException("ملف النسخة الاحتياطية فارغ (لا توجد دورات شهرية للاستيراد).")
+        }
+
+        val parsedMonths = mutableListOf<BackupMonthData>()
+        var totalCategories = 0
+        var totalItems = 0
+        var totalIncome = 0
+
+        for (i in 0 until monthsArray.length()) {
+            val mObj = monthsArray.optJSONObject(i)
+                ?: throw IllegalArgumentException("بيانات الشهر رقم ${i + 1} غير صالحة.")
+            val title = mObj.optString("title", "").trim().ifEmpty { "دورة مستوردة ${i + 1}" }
+            val monthlyIncome = max(0.0, mObj.optDouble("monthlyIncome", 0.0).takeIf { it.isFinite() } ?: 0.0)
+            val extraIncentives = if (mObj.has("extraIncentives") && !mObj.isNull("extraIncentives")) {
+                mObj.optDouble("extraIncentives").takeIf { it.isFinite() && it >= 0.0 }
+            } else {
+                null
+            }
+            val createdAt = mObj.optLong("createdAt", System.currentTimeMillis() + i)
+
+            val incomeList = mutableListOf<BackupIncomeEntryData>()
+            val incArr = mObj.optJSONArray("incomeEntries")
+            if (incArr != null) {
+                for (j in 0 until incArr.length()) {
+                    val eObj = incArr.optJSONObject(j) ?: continue
+                    val eName = eObj.optString("name", "").trim().ifEmpty { "دخل إضافي" }
+                    val eType = eObj.optString("type", "").trim().ifEmpty { "دخل متنوع" }
+                    val eAmount = max(0.0, eObj.optDouble("amount", 0.0).takeIf { it.isFinite() } ?: 0.0)
+                    val eCreated = eObj.optLong("createdAt", createdAt + j)
+                    incomeList.add(BackupIncomeEntryData(eName, eType, eAmount, eCreated))
+                    totalIncome++
+                }
+            }
+
+            val catList = mutableListOf<BackupCategoryData>()
+            val catArr = mObj.optJSONArray("categories")
+            if (catArr != null) {
+                for (c in 0 until catArr.length()) {
+                    val cObj = catArr.optJSONObject(c) ?: continue
+                    val cName = cObj.optString("name", "").trim().ifEmpty { "قسم ${c + 1}" }
+                    val cColor = sanitizeHexColor(cObj.optString("colorHex", "#1EB980"))
+                    val cOrder = cObj.optInt("sortOrder", c)
+                    val cExpanded = cObj.optBoolean("isExpanded", true)
+
+                    val itemsList = mutableListOf<BackupSubItemData>()
+                    val itemsArr = cObj.optJSONArray("items")
+                    if (itemsArr != null) {
+                        for (k in 0 until itemsArr.length()) {
+                            val itObj = itemsArr.optJSONObject(k) ?: continue
+                            val itName = itObj.optString("name", "").trim().ifEmpty { "بند ${k + 1}" }
+                            val itAmount = max(0.0, itObj.optDouble("amount", 0.0).takeIf { it.isFinite() } ?: 0.0)
+                            val rawMax = itObj.optDouble("maxSlider", 0.0).takeIf { it.isFinite() && it > 0.0 }
+                            val itMax = computeSliderMax(itAmount, rawMax)
+                            val itOrder = itObj.optInt("sortOrder", k)
+                            val rawPaid = max(0.0, itObj.optDouble("paidAmount", 0.0).takeIf { it.isFinite() } ?: 0.0)
+                            val itMarkedPaid = itObj.optBoolean("isMarkedPaid", false)
+                            val itPaid = if (itMarkedPaid) itAmount else rawPaid.coerceIn(0.0, itAmount)
+                            itemsList.add(
+                                BackupSubItemData(
+                                    name = itName,
+                                    amount = itAmount,
+                                    maxSlider = itMax,
+                                    sortOrder = itOrder,
+                                    paidAmount = itPaid,
+                                    isMarkedPaid = itMarkedPaid
+                                )
+                            )
+                            totalItems++
+                        }
+                    }
+
+                    catList.add(BackupCategoryData(cName, cColor, cOrder, cExpanded, itemsList))
+                    totalCategories++
+                }
+            }
+
+            parsedMonths.add(
+                BackupMonthData(
+                    title = title,
+                    monthlyIncome = monthlyIncome,
+                    extraIncentives = extraIncentives,
+                    createdAt = createdAt,
+                    incomeEntries = incomeList,
+                    categories = catList
+                )
+            )
+        }
+
+        val parsedChats = mutableListOf<BackupChatMessageData>()
+        val chatArr = root.optJSONArray("chatMessages")
+        if (chatArr != null) {
+            for (i in 0 until chatArr.length()) {
+                val chObj = chatArr.optJSONObject(i) ?: continue
+                val role = if (chObj.optString("role") == "user") "user" else "assistant"
+                val content = chObj.optString("content", "")
+                val summary = if (chObj.has("actionsSummary") && !chObj.isNull("actionsSummary")) {
+                    chObj.optString("actionsSummary").takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                val isError = chObj.optBoolean("isError", false)
+                val ts = chObj.optLong("timestampMs", System.currentTimeMillis() + i)
+                parsedChats.add(BackupChatMessageData(role, content, summary, isError, ts))
+            }
+        }
+
+        val activeMonthId = dao.replaceAllBudgetData(parsedMonths, parsedChats)
+        val safeActiveId = if (activeMonthId > 0L) activeMonthId else ensureSeeded()
+
+        DiagnosticLogger.log(
+            DiagnosticCategory.DB,
+            "Imported JSON backup (${parsedMonths.size} months, $totalItems items)",
+            System.currentTimeMillis() - start
+        )
+
+        BackupImportStats(
+            activeMonthId = safeActiveId,
+            monthsCount = parsedMonths.size,
+            categoriesCount = totalCategories,
+            itemsCount = totalItems,
+            incomeEntriesCount = totalIncome,
+            chatMessagesCount = parsedChats.size
+        )
     }
 }

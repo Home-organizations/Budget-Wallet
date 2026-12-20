@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +38,7 @@ import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +67,8 @@ fun BudgetChatPanel(
     messages: List<ChatMessageEntity>,
     sendState: ChatSendState,
     onSendMessage: (String) -> Unit,
-    isFirebaseReady: Boolean = true,
+    hasGeminiApiKey: Boolean = true,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -88,29 +91,46 @@ fun BudgetChatPanel(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (!isFirebaseReady) {
-                item(key = "chat_firebase_notice") {
+            if (!hasGeminiApiKey) {
+                item(key = "chat_missing_api_key_prompt") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
-                        color = AsserTheme.colors.gold.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, AsserTheme.colors.gold.copy(alpha = 0.5f))
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "Gemini AI و Google Sign-In غير مفعّلين في نسخة GitHub الحالية",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = AsserTheme.colors.gold
+                            Icon(
+                                imageVector = Icons.Outlined.Key,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Text(
-                                text = "لتفعيل الشات الذكي وتسجيل الدخول بحساب جوجل وتثبيت التحديثات فوق بعضها بدون حذف: أضف السرّين GOOGLE_SERVICES_JSON_BASE64 و DEBUG_KEYSTORE_BASE64 في GitHub Secrets وأعد البناء.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "أضف مفتاح Gemini API لتشغيل المساعد",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "يعمل مباشرة على جهازك بدون Firebase.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.testTag("chat_open_settings_button")
+                            ) {
+                                Text("الإعدادات")
+                            }
                         }
                     }
                 }
@@ -163,7 +183,11 @@ fun BudgetChatPanel(
                 SuggestionChip(
                     onClick = {
                         if (!isSending) {
-                            onSendMessage(prompt)
+                            if (hasGeminiApiKey) {
+                                onSendMessage(prompt)
+                            } else {
+                                onOpenSettings()
+                            }
                         }
                     },
                     label = {

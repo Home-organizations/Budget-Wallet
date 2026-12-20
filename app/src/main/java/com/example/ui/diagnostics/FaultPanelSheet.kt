@@ -281,8 +281,8 @@ fun FaultPanelSheet(
                                 value = "v${identity.versionName} (Build ${identity.versionCode})"
                             )
                             IdentityRow(
-                                label = "حالة Firebase",
-                                value = if (identity.firebaseReady) "مفعّل (Google + Gemini)" else "وضع محلي (بدون google-services.json)"
+                                label = "وضع التشغيل",
+                                value = "محلي مستقل (Room + Gemini REST مباشر)"
                             )
                             IdentityRow(label = "SHA-1 التوقيع", value = identity.sha1Fingerprint)
                             IdentityRow(label = "SHA-256 التوقيع", value = identity.sha256Fingerprint)

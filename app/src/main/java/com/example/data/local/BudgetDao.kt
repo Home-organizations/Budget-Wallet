@@ -4,8 +4,50 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+
+data class BackupSubItemData(
+    val name: String,
+    val amount: Double,
+    val maxSlider: Double,
+    val sortOrder: Int,
+    val paidAmount: Double,
+    val isMarkedPaid: Boolean
+)
+
+data class BackupCategoryData(
+    val name: String,
+    val colorHex: String,
+    val sortOrder: Int,
+    val isExpanded: Boolean,
+    val items: List<BackupSubItemData>
+)
+
+data class BackupIncomeEntryData(
+    val name: String,
+    val type: String,
+    val amount: Double,
+    val createdAt: Long
+)
+
+data class BackupMonthData(
+    val title: String,
+    val monthlyIncome: Double,
+    val extraIncentives: Double?,
+    val createdAt: Long,
+    val incomeEntries: List<BackupIncomeEntryData>,
+    val categories: List<BackupCategoryData>
+)
+
+data class BackupChatMessageData(
+    val role: String,
+    val content: String,
+    val actionsSummary: String?,
+    val isError: Boolean,
+    val timestampMs: Long
+)
 
 @Dao
 interface BudgetDao {
@@ -13,6 +55,9 @@ interface BudgetDao {
     // Months
     @Query("SELECT * FROM months ORDER BY createdAt DESC, id DESC")
     fun observeMonths(): Flow<List<MonthEntity>>
+
+    @Query("SELECT * FROM months ORDER BY createdAt DESC, id DESC")
+    suspend fun getAllMonths(): List<MonthEntity>
 
     @Query("SELECT * FROM months WHERE id = :monthId LIMIT 1")
     fun observeMonth(monthId: Long): Flow<MonthEntity?>
@@ -140,6 +185,90 @@ interface BudgetDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChatMessage(message: ChatMessageEntity): Long
 
+    @Query("DELETE FROM months")
+    suspend fun deleteAllMonths()
+
     @Query("DELETE FROM chat_messages")
     suspend fun clearChatMessages()
+
+    @Query("SELECT * FROM chat_messages ORDER BY timestampMs ASC, id ASC")
+    suspend fun getAllChatMessages(): List<ChatMessageEntity>
+
+    @Transaction
+    suspend fun replaceAllBudgetData(
+        months: List<BackupMonthData>,
+        chatMessages: List<BackupChatMessageData>
+    ): Long {
+        deleteAllMonths()
+        clearChatMessages()
+
+        var latestMonthId = -1L
+        var latestCreatedAt = Long.MIN_VALUE
+
+        for (month in months) {
+            val monthId = insertMonth(
+                MonthEntity(
+                    title = month.title,
+                    monthlyIncome = month.monthlyIncome,
+                    extraIncentives = month.extraIncentives,
+                    createdAt = month.createdAt
+                )
+            )
+            if (month.createdAt >= latestCreatedAt) {
+                latestCreatedAt = month.createdAt
+                latestMonthId = monthId
+            }
+
+            for (entry in month.incomeEntries) {
+                insertIncomeEntry(
+                    IncomeEntryEntity(
+                        monthId = monthId,
+                        name = entry.name,
+                        type = entry.type,
+                        amount = entry.amount,
+                        createdAt = entry.createdAt
+                    )
+                )
+            }
+
+            for (cat in month.categories) {
+                val catId = insertCategory(
+                    CategoryEntity(
+                        monthId = monthId,
+                        name = cat.name,
+                        colorHex = cat.colorHex,
+                        sortOrder = cat.sortOrder,
+                        isExpanded = cat.isExpanded
+                    )
+                )
+                for (item in cat.items) {
+                    insertSubItem(
+                        SubItemEntity(
+                            categoryId = catId,
+                            name = item.name,
+                            amount = item.amount,
+                            maxSlider = item.maxSlider,
+                            sortOrder = item.sortOrder,
+                            paidAmount = item.paidAmount,
+                            isMarkedPaid = item.isMarkedPaid
+                        )
+                    )
+                }
+            }
+        }
+
+        for (msg in chatMessages) {
+            insertChatMessage(
+                ChatMessageEntity(
+                    role = msg.role,
+                    content = msg.content,
+                    actionsSummary = msg.actionsSummary,
+                    isError = msg.isError,
+                    timestampMs = msg.timestampMs
+                )
+            )
+        }
+
+        return latestMonthId
+    }
 }

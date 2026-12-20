@@ -33,13 +33,10 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,20 +44,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.auth.isFirebaseReady
-import com.example.auth.signOutFromGoogle
 import com.example.data.local.AsserWalletDatabase
 import com.example.data.local.BudgetRepository
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.SecureKeyStore
 import com.example.diagnostics.CrashReportManager
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
-import com.example.ui.auth.AuthScreen
 import com.example.ui.chat.BudgetChatPanel
 import com.example.ui.chat.ChatScreen
 import com.example.ui.dashboard.DashboardScreen
@@ -69,10 +63,6 @@ import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.AsserWalletTheme
 import com.example.ui.viewmodel.BudgetViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 
 private enum class AppTab(
     val route: String,
@@ -86,104 +76,35 @@ private enum class AppTab(
 @Composable
 fun AsserWalletAppRoot() {
     val context = LocalContext.current
-    val preferences = remember(context) { PreferencesRepository(context.applicationContext) }
+    val appContext = context.applicationContext
+    val preferences = remember(appContext) { PreferencesRepository(appContext) }
+    val secureKeyStore = remember(appContext) { SecureKeyStore(appContext) }
     val isDarkTheme by preferences.isDarkTheme.collectAsStateWithLifecycle(initialValue = true)
-    val firebaseReady = remember(context) { isFirebaseReady(context) }
-
-    var currentUser by remember(firebaseReady) {
-        mutableStateOf<FirebaseUser?>(
-            if (firebaseReady) {
-                try {
-                    Firebase.auth.currentUser
-                } catch (_: Throwable) {
-                    null
-                }
-            } else {
-                null
-            }
-        )
-    }
-
-    if (firebaseReady) {
-        DisposableEffect(Unit) {
-            val auth = Firebase.auth
-            val listener = FirebaseAuth.AuthStateListener { state ->
-                currentUser = state.currentUser
-            }
-            auth.addAuthStateListener(listener)
-            onDispose { auth.removeAuthStateListener(listener) }
-        }
-    }
 
     AsserWalletTheme(darkTheme = isDarkTheme) {
-        if (firebaseReady && currentUser == null) {
-            AuthScreen(
-                onAuthSuccess = {
-                    currentUser = try {
-                        Firebase.auth.currentUser
-                    } catch (_: Throwable) {
-                        null
-                    }
+        val budgetViewModel: BudgetViewModel = viewModel(
+            key = "local_standalone",
+            factory = viewModelFactory {
+                initializer {
+                    val db = AsserWalletDatabase.getInstance(appContext)
+                    BudgetViewModel(
+                        repository = BudgetRepository(db.budgetDao()),
+                        preferences = preferences,
+                        secureKeyStore = secureKeyStore
+                    )
                 }
-            )
-        } else {
-            val uid = if (firebaseReady) currentUser!!.uid else "local_offline"
-            val userName = if (firebaseReady) {
-                currentUser?.displayName.orEmpty()
-            } else {
-                "مستخدم محلي"
             }
-            val userEmail = if (firebaseReady) {
-                currentUser?.email.orEmpty()
-            } else {
-                "وضع محلي (بدون google-services.json)"
-            }
-            val userAvatarUrl = if (firebaseReady) {
-                currentUser?.photoUrl?.toString()
-            } else {
-                null
-            }
+        )
 
-            key(uid) {
-                val appContext = context.applicationContext
-                val budgetViewModel: BudgetViewModel = viewModel(
-                    key = uid,
-                    factory = viewModelFactory {
-                        initializer {
-                            val db = AsserWalletDatabase.getInstance(appContext)
-                            BudgetViewModel(
-                                repository = BudgetRepository(db.budgetDao()),
-                                preferences = preferences
-                            )
-                        }
-                    }
-                )
-
-                MainAuthenticatedShell(
-                    userName = userName,
-                    userEmail = userEmail,
-                    userAvatarUrl = userAvatarUrl,
-                    isFirebaseReady = firebaseReady,
-                    viewModel = budgetViewModel
-                )
-            }
-        }
+        MainBudgetShell(viewModel = budgetViewModel)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainAuthenticatedShell(
-    userName: String,
-    userEmail: String,
-    userAvatarUrl: String?,
-    isFirebaseReady: Boolean,
+private fun MainBudgetShell(
     viewModel: BudgetViewModel
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
     val summary by viewModel.budgetSummary.collectAsStateWithLifecycle()
     val allMonths by viewModel.allMonths.collectAsStateWithLifecycle()
     val activeMonthId by viewModel.activeMonthId.collectAsStateWithLifecycle()
@@ -192,11 +113,12 @@ private fun MainAuthenticatedShell(
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
     val localDisplayName by viewModel.localDisplayName.collectAsStateWithLifecycle()
     val localSubtitle by viewModel.localSubtitle.collectAsStateWithLifecycle()
+    val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
+    val geminiModel by viewModel.geminiModel.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val crashes by CrashReportManager.crashes.collectAsStateWithLifecycle()
 
-    val effectiveUserName = if (isFirebaseReady) userName else localDisplayName
-    val effectiveUserEmail = if (isFirebaseReady) userEmail else localSubtitle
+    val hasGeminiApiKey = geminiApiKey.isNotBlank()
 
     var currentTab by remember { mutableStateOf(AppTab.DASHBOARD) }
     var showQuickChatSheet by remember { mutableStateOf(false) }
@@ -297,12 +219,11 @@ private fun MainAuthenticatedShell(
     ) { innerPadding ->
         when (currentTab) {
             AppTab.DASHBOARD -> DashboardScreen(
-                userName = effectiveUserName,
-                userAvatarUrl = userAvatarUrl,
+                userName = localDisplayName,
+                userAvatarUrl = null,
                 summary = summary,
                 allMonths = allMonths,
                 isDarkTheme = isDarkTheme,
-                isFirebaseReady = isFirebaseReady,
                 crashCount = crashes.size,
                 onOpenFaultPanel = { showFaultPanelSheet = true },
                 onEditProfileClick = { currentTab = AppTab.SETTINGS },
@@ -341,18 +262,25 @@ private fun MainAuthenticatedShell(
                 sendState = chatSendState,
                 onSendMessage = viewModel::sendChatMessage,
                 onClearHistory = viewModel::clearChatHistory,
-                isFirebaseReady = isFirebaseReady,
+                hasGeminiApiKey = hasGeminiApiKey,
+                geminiModel = geminiModel,
+                onOpenSettings = { currentTab = AppTab.SETTINGS },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             )
 
             AppTab.SETTINGS -> SettingsScreen(
-                userName = effectiveUserName,
-                userEmail = effectiveUserEmail,
-                userAvatarUrl = userAvatarUrl,
+                userName = localDisplayName,
+                userEmail = localSubtitle,
                 isDarkTheme = isDarkTheme,
-                isFirebaseReady = isFirebaseReady,
+                geminiApiKey = geminiApiKey,
+                geminiModel = geminiModel,
+                onSaveGeminiSettings = viewModel::saveGeminiSettings,
+                onClearGeminiApiKey = viewModel::clearGeminiApiKey,
+                onExportBackupJson = viewModel::exportBackupJson,
+                onImportBackupJson = viewModel::importBackupJson,
+                onNotifyMessage = viewModel::notifyMessage,
                 crashCount = crashes.size,
                 onOpenFaultPanel = { showFaultPanelSheet = true },
                 onUpdateLocalProfile = viewModel::updateLocalProfile,
@@ -369,9 +297,6 @@ private fun MainAuthenticatedShell(
                 },
                 onDeleteMonth = viewModel::deleteMonth,
                 onRestoreDefaultDecember = viewModel::createDefaultDecemberTemplate,
-                onSignOut = {
-                    signOutFromGoogle(context, credentialManager, scope)
-                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -416,7 +341,11 @@ private fun MainAuthenticatedShell(
                     messages = chatMessages,
                     sendState = chatSendState,
                     onSendMessage = viewModel::sendChatMessage,
-                    isFirebaseReady = isFirebaseReady,
+                    hasGeminiApiKey = hasGeminiApiKey,
+                    onOpenSettings = {
+                        showQuickChatSheet = false
+                        currentTab = AppTab.SETTINGS
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
