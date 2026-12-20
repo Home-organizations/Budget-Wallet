@@ -10,6 +10,10 @@ import com.example.ui.theme.CategoryAmberHex
 import com.example.ui.theme.CategoryBlueHex
 import com.example.ui.theme.CategoryCoralHex
 import com.example.ui.theme.CategoryGreenHex
+import com.example.util.currentYearMonth
+import com.example.util.monthTitleAr
+import com.example.util.parseYearMonth
+import com.example.util.shiftYearMonth
 
 @Database(
     entities = [
@@ -19,7 +23,7 @@ import com.example.ui.theme.CategoryGreenHex
         SubItemEntity::class,
         ChatMessageEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AsserWalletDatabase : RoomDatabase() {
@@ -27,7 +31,6 @@ abstract class AsserWalletDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "asser_wallet_local.db"
-        const val DEFAULT_MONTH_TITLE = "ديسمبر 2026 (حتى 20 يناير 2027)"
         const val DEFAULT_MONTHLY_INCOME = 20200.0
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -49,7 +52,6 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_income_entries_monthId` ON `income_entries` (`monthId`)")
 
-                // Preserve any existing single extraIncentives value into the new income_entries table.
                 db.execSQL(
                     """
                     INSERT INTO income_entries (monthId, name, type, amount, createdAt)
@@ -59,6 +61,84 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                     """.trimIndent()
                 )
                 db.execSQL("UPDATE months SET extraIncentives = NULL WHERE extraIncentives IS NOT NULL AND extraIncentives > 0")
+            }
+        }
+
+        /**
+         * Non-destructive upgrade to multi-month calendar schema (v3).
+         * Assigns the most recent existing month to the device's current calendar month (YYYY-MM),
+         * and assigns any older months to consecutive preceding unique months so zero rows are lost.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val baseYm = currentYearMonth()
+                val (baseYear, baseMonth) = parseYearMonth(baseYm)
+
+                // 1. Add columns to months
+                db.execSQL("ALTER TABLE months ADD COLUMN yearMonth TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE months ADD COLUMN year INTEGER NOT NULL DEFAULT $baseYear")
+                db.execSQL("ALTER TABLE months ADD COLUMN month INTEGER NOT NULL DEFAULT $baseMonth")
+                db.execSQL("ALTER TABLE months ADD COLUMN salaryReceived INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE months ADD COLUMN salaryReceivedDate INTEGER")
+                db.execSQL("ALTER TABLE months ADD COLUMN isClosed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE months ADD COLUMN closedAt INTEGER")
+
+                // 2. Assign unique yearMonth values to every existing month (newest -> current calendar month)
+                val monthIds = mutableListOf<Long>()
+                db.query("SELECT id FROM months ORDER BY createdAt DESC, id DESC").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        monthIds.add(cursor.getLong(0))
+                    }
+                }
+                monthIds.forEachIndexed { index, monthId ->
+                    val assignedYm = shiftYearMonth(baseYm, -index)
+                    val (y, m) = parseYearMonth(assignedYm)
+                    db.execSQL(
+                        "UPDATE months SET yearMonth = ?, year = ?, month = ? WHERE id = ?",
+                        arrayOf<Any>(assignedYm, y, m, monthId)
+                    )
+                }
+
+                // 3. Add columns to income_entries and backfill yearMonth
+                db.execSQL("ALTER TABLE income_entries ADD COLUMN yearMonth TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE income_entries ADD COLUMN isReceived INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE income_entries ADD COLUMN receivedDate INTEGER")
+                db.execSQL(
+                    """
+                    UPDATE income_entries
+                    SET yearMonth = (SELECT months.yearMonth FROM months WHERE months.id = income_entries.monthId)
+                    """.trimIndent()
+                )
+
+                // 4. Add column to categories and backfill yearMonth
+                db.execSQL("ALTER TABLE categories ADD COLUMN yearMonth TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    UPDATE categories
+                    SET yearMonth = (SELECT months.yearMonth FROM months WHERE months.id = categories.monthId)
+                    """.trimIndent()
+                )
+
+                // 5. Add columns to sub_items and backfill yearMonth
+                db.execSQL("ALTER TABLE sub_items ADD COLUMN yearMonth TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE sub_items ADD COLUMN dueDate INTEGER")
+                db.execSQL("ALTER TABLE sub_items ADD COLUMN paidDate INTEGER")
+                db.execSQL(
+                    """
+                    UPDATE sub_items
+                    SET yearMonth = (
+                        SELECT categories.yearMonth
+                        FROM categories
+                        WHERE categories.id = sub_items.categoryId
+                    )
+                    """.trimIndent()
+                )
+
+                // 6. Create required Room indices (must match @Entity definitions exactly)
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_months_yearMonth` ON `months` (`yearMonth`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_income_entries_yearMonth` ON `income_entries` (`yearMonth`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_categories_yearMonth` ON `categories` (`yearMonth`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sub_items_yearMonth` ON `sub_items` (`yearMonth`)")
             }
         }
 
@@ -72,18 +152,33 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                     AsserWalletDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }
         }
 
-        suspend fun seedDefaultDecemberMonth(dao: BudgetDao): Long {
+        suspend fun seedDefaultDecemberMonth(
+            dao: BudgetDao,
+            targetYearMonth: String = currentYearMonth()
+        ): Long {
+            val (year, month) = parseYearMonth(targetYearMonth)
+            val existing = dao.getMonthByYearMonth(targetYearMonth)
+            if (existing != null) return existing.id
+
+            val title = monthTitleAr(targetYearMonth)
             val monthId = dao.insertMonth(
                 MonthEntity(
-                    title = DEFAULT_MONTH_TITLE,
+                    title = title,
                     monthlyIncome = DEFAULT_MONTHLY_INCOME,
-                    extraIncentives = null
+                    extraIncentives = null,
+                    yearMonth = targetYearMonth,
+                    year = year,
+                    month = month,
+                    salaryReceived = false,
+                    salaryReceivedDate = null,
+                    isClosed = false,
+                    closedAt = null
                 )
             )
 
@@ -94,11 +189,12 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                     name = "الأقساط والبطاقة الائتمانية",
                     colorHex = CategoryBlueHex,
                     sortOrder = 0,
-                    isExpanded = true
+                    isExpanded = true,
+                    yearMonth = targetYearMonth
                 )
             )
-            dao.insertSubItem(SubItemEntity(categoryId = cat1, name = "قسط فيزا المشتريات (فواتير وتأمينات)", amount = 10352.0, maxSlider = 20000.0, sortOrder = 0))
-            dao.insertSubItem(SubItemEntity(categoryId = cat1, name = "قسط مدارس فوري (1 يناير)", amount = 556.0, maxSlider = 5000.0, sortOrder = 1))
+            dao.insertSubItem(SubItemEntity(categoryId = cat1, name = "قسط فيزا المشتريات (فواتير وتأمينات)", amount = 10352.0, maxSlider = 20000.0, sortOrder = 0, yearMonth = targetYearMonth))
+            dao.insertSubItem(SubItemEntity(categoryId = cat1, name = "قسط مدارس فوري (1 يناير)", amount = 556.0, maxSlider = 5000.0, sortOrder = 1, yearMonth = targetYearMonth))
 
             // 2. الالتزامات العائلية الثابتة (Emerald/Green)
             val cat2 = dao.insertCategory(
@@ -107,11 +203,12 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                     name = "الالتزامات العائلية الثابتة",
                     colorHex = CategoryGreenHex,
                     sortOrder = 1,
-                    isExpanded = true
+                    isExpanded = true,
+                    yearMonth = targetYearMonth
                 )
             )
-            dao.insertSubItem(SubItemEntity(categoryId = cat2, name = "مصروف الأولاد (آمن وزين)", amount = 5000.0, maxSlider = 15000.0, sortOrder = 0))
-            dao.insertSubItem(SubItemEntity(categoryId = cat2, name = "مصروف البيت (مريم والتوأم)", amount = 6000.0, maxSlider = 15000.0, sortOrder = 1))
+            dao.insertSubItem(SubItemEntity(categoryId = cat2, name = "مصروف الأولاد (آمن وزين)", amount = 5000.0, maxSlider = 15000.0, sortOrder = 0, yearMonth = targetYearMonth))
+            dao.insertSubItem(SubItemEntity(categoryId = cat2, name = "مصروف البيت (مريم والتوأم)", amount = 6000.0, maxSlider = 15000.0, sortOrder = 1, yearMonth = targetYearMonth))
 
             // 3. مأمورية العريش والفواتير والشقة (Amber/Gold)
             val cat3 = dao.insertCategory(
@@ -120,14 +217,15 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                     name = "مأمورية العريش والفواتير والشقة",
                     colorHex = CategoryAmberHex,
                     sortOrder = 2,
-                    isExpanded = false
+                    isExpanded = false,
+                    yearMonth = targetYearMonth
                 )
             )
-            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "سفر ومواصلات العريش", amount = 1200.0, maxSlider = 5000.0, sortOrder = 0))
-            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "أكل وإعاشة العريش", amount = 2000.0, maxSlider = 6000.0, sortOrder = 1))
-            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "مصاريف الشقة (شهر 1 و2)", amount = 530.0, maxSlider = 3000.0, sortOrder = 2))
-            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "أرضي المنصورة (ربع سنوي)", amount = 136.0, maxSlider = 1000.0, sortOrder = 3))
-            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "صدقة خير", amount = 200.0, maxSlider = 3000.0, sortOrder = 4))
+            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "سفر ومواصلات العريش", amount = 1200.0, maxSlider = 5000.0, sortOrder = 0, yearMonth = targetYearMonth))
+            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "أكل وإعاشة العريش", amount = 2000.0, maxSlider = 6000.0, sortOrder = 1, yearMonth = targetYearMonth))
+            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "مصاريف الشقة (شهر 1 و2)", amount = 530.0, maxSlider = 3000.0, sortOrder = 2, yearMonth = targetYearMonth))
+            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "أرضي المنصورة (ربع سنوي)", amount = 136.0, maxSlider = 1000.0, sortOrder = 3, yearMonth = targetYearMonth))
+            dao.insertSubItem(SubItemEntity(categoryId = cat3, name = "صدقة خير", amount = 200.0, maxSlider = 3000.0, sortOrder = 4, yearMonth = targetYearMonth))
 
             // 4. ملابس شتوية وصيانة سيارة (Coral/Red)
             val cat4 = dao.insertCategory(
@@ -136,11 +234,12 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                     name = "ملابس شتوية وصيانة سيارة",
                     colorHex = CategoryCoralHex,
                     sortOrder = 3,
-                    isExpanded = false
+                    isExpanded = false,
+                    yearMonth = targetYearMonth
                 )
             )
-            dao.insertSubItem(SubItemEntity(categoryId = cat4, name = "ملابس شتوية وترزي", amount = 1000.0, maxSlider = 5000.0, sortOrder = 0))
-            dao.insertSubItem(SubItemEntity(categoryId = cat4, name = "تصليح كمبروسر السيارة", amount = 400.0, maxSlider = 5000.0, sortOrder = 1))
+            dao.insertSubItem(SubItemEntity(categoryId = cat4, name = "ملابس شتوية وترزي", amount = 1000.0, maxSlider = 5000.0, sortOrder = 0, yearMonth = targetYearMonth))
+            dao.insertSubItem(SubItemEntity(categoryId = cat4, name = "تصليح كمبروسر السيارة", amount = 400.0, maxSlider = 5000.0, sortOrder = 1, yearMonth = targetYearMonth))
 
             return monthId
         }

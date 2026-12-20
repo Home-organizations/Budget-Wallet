@@ -16,8 +16,13 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.local.SecureKeyStore
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
+import com.example.util.currentYear
+import com.example.util.currentYearMonth
 import com.example.util.formatCurrency
 import com.example.util.formatPercent
+import com.example.util.formatYearMonth
+import com.example.util.monthTitleAr
+import com.example.util.parseYearMonth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -29,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -45,6 +51,12 @@ class BudgetViewModel(
     private val secureKeyStore: SecureKeyStore? = null,
     private val aiService: BudgetAiService = BudgetAiService()
 ) : ViewModel() {
+
+    private val _selectedYear = MutableStateFlow(currentYear())
+    val selectedYear: StateFlow<Int> = _selectedYear.asStateFlow()
+
+    private val _selectedYearMonth = MutableStateFlow(currentYearMonth())
+    val selectedYearMonth: StateFlow<String> = _selectedYearMonth.asStateFlow()
 
     private val _activeMonthId = MutableStateFlow<Long?>(null)
     val activeMonthId: StateFlow<Long?> = _activeMonthId.asStateFlow()
@@ -89,11 +101,18 @@ class BudgetViewModel(
             initialValue = emptyList()
         )
 
+    val monthsByYearMonth: StateFlow<Map<String, MonthEntity>> = allMonths
+        .map { list -> list.associateBy { it.yearMonth } }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyMap()
+        )
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    val budgetSummary: StateFlow<BudgetSummary?> = _activeMonthId
-        .filterNotNull()
-        .flatMapLatest { monthId ->
-            repository.observeBudgetSummary(monthId)
+    val budgetSummary: StateFlow<BudgetSummary?> = _selectedYearMonth
+        .flatMapLatest { ym ->
+            repository.observeBudgetSummaryByYearMonth(ym)
         }
         .stateIn(
             scope = viewModelScope,
@@ -116,9 +135,11 @@ class BudgetViewModel(
 
     init {
         viewModelScope.launch {
-            val seededOrLatestId = repository.ensureSeeded()
-            _activeMonthId.value = seededOrLatestId
-            preferences.setActiveMonthId(seededOrLatestId)
+            val activeMonth = repository.ensureSeeded()
+            _activeMonthId.value = activeMonth.id
+            _selectedYearMonth.value = activeMonth.yearMonth
+            _selectedYear.value = activeMonth.year
+            preferences.setActiveMonthId(activeMonth.id)
             DiagnosticLogger.refreshMemory()
         }
     }
@@ -186,6 +207,8 @@ class BudgetViewModel(
             try {
                 val stats = repository.importBackupJson(rawJson)
                 _activeMonthId.value = stats.activeMonthId
+                _selectedYearMonth.value = stats.activeYearMonth
+                _selectedYear.value = parseYearMonth(stats.activeYearMonth).first
                 preferences.setActiveMonthId(stats.activeMonthId)
                 _snackbarMessage.value = "تمت الاستعادة: ${stats.monthsCount} دورة، ${stats.itemsCount} بند، ${stats.incomeEntriesCount} دخل إضافي"
             } catch (e: CancellationException) {
@@ -198,39 +221,131 @@ class BudgetViewModel(
         }
     }
 
+    fun selectYear(year: Int) {
+        val safeYear = year.coerceIn(2020, 2100)
+        _selectedYear.value = safeYear
+        val (_, curMonth) = parseYearMonth(_selectedYearMonth.value)
+        selectYearMonth(formatYearMonth(safeYear, curMonth))
+    }
+
+    fun selectYearMonth(yearMonth: String) {
+        val (y, _) = parseYearMonth(yearMonth)
+        _selectedYear.value = y
+        _selectedYearMonth.value = yearMonth
+        viewModelScope.launch {
+            val existing = repository.getMonthByYearMonth(yearMonth)
+            _activeMonthId.value = existing?.id
+            if (existing != null) {
+                preferences.setActiveMonthId(existing.id)
+            }
+        }
+    }
+
     fun selectMonth(monthId: Long) {
         DiagnosticLogger.log(DiagnosticCategory.CLICK, "Selected month #$monthId")
         _activeMonthId.value = monthId
         viewModelScope.launch {
+            val m = repository.getMonthById(monthId)
+            if (m != null) {
+                _selectedYearMonth.value = m.yearMonth
+                _selectedYear.value = m.year
+            }
             preferences.setActiveMonthId(monthId)
+        }
+    }
+
+    fun createEmptyMonthForYearMonth(yearMonth: String) {
+        viewModelScope.launch {
+            val latest = allMonths.value.firstOrNull()
+            val salary = latest?.monthlyIncome ?: 20200.0
+            val title = monthTitleAr(yearMonth)
+            val newId = repository.createMonth(title, salary, null, explicitYearMonth = yearMonth)
+            _activeMonthId.value = newId
+            _selectedYearMonth.value = yearMonth
+            _selectedYear.value = parseYearMonth(yearMonth).first
+            preferences.setActiveMonthId(newId)
+            _snackbarMessage.value = "تم إنشاء ميزانية فارغة لشهر $title"
+        }
+    }
+
+    fun cloneIntoYearMonth(targetYearMonth: String, sourceMonthId: Long? = null) {
+        viewModelScope.launch {
+            val source = sourceMonthId
+                ?: allMonths.value.find { it.yearMonth == currentYearMonth() }?.id
+                ?: allMonths.value.firstOrNull()?.id
+            val title = monthTitleAr(targetYearMonth)
+            val newId = if (source != null) {
+                repository.cloneMonth(source, title, null, targetYearMonth = targetYearMonth)
+            } else {
+                repository.createMonth(title, 20200.0, null, explicitYearMonth = targetYearMonth)
+            }
+            _activeMonthId.value = newId
+            _selectedYearMonth.value = targetYearMonth
+            _selectedYear.value = parseYearMonth(targetYearMonth).first
+            preferences.setActiveMonthId(newId)
+            _snackbarMessage.value = "تم إنشاء ميزانية $title بنسخ البنود (مع تصفير حالة السداد والاستلام)"
+        }
+    }
+
+    fun closeMonthAndRollover(monthId: Long, cloneToNext: Boolean) {
+        viewModelScope.launch {
+            val nextMonth = repository.closeMonthAndRollover(monthId, cloneToNext)
+            if (nextMonth != null && cloneToNext) {
+                _activeMonthId.value = nextMonth.id
+                _selectedYearMonth.value = nextMonth.yearMonth
+                _selectedYear.value = nextMonth.year
+                preferences.setActiveMonthId(nextMonth.id)
+                _snackbarMessage.value = "تم إقفال الشهر وترحيل البنود إلى ${nextMonth.title}"
+            } else {
+                _snackbarMessage.value = "تم إقفال الشهر وحفظ سجله"
+            }
+        }
+    }
+
+    fun reopenMonth(monthId: Long) {
+        viewModelScope.launch {
+            repository.reopenMonth(monthId)
+            _snackbarMessage.value = "تم إعادة فتح الشهر للتعديل"
         }
     }
 
     fun createNewMonth(title: String, baseSalary: Double, extraIncentives: Double?) {
         viewModelScope.launch {
             val newId = repository.createMonth(title, baseSalary, extraIncentives)
+            val m = repository.getMonthById(newId)
             _activeMonthId.value = newId
+            if (m != null) {
+                _selectedYearMonth.value = m.yearMonth
+                _selectedYear.value = m.year
+            }
             preferences.setActiveMonthId(newId)
-            _snackbarMessage.value = "تم إنشاء دورة «$title»"
+            _snackbarMessage.value = "تم إنشاء دورة «${m?.title ?: title}»"
         }
     }
 
     fun cloneCurrentMonth(newTitle: String, newBaseSalary: Double?) {
-        val currentId = _activeMonthId.value ?: return
+        val currentId = _activeMonthId.value ?: allMonths.value.firstOrNull()?.id ?: return
         viewModelScope.launch {
             val newId = repository.cloneMonth(currentId, newTitle, newBaseSalary)
+            val m = repository.getMonthById(newId)
             _activeMonthId.value = newId
+            if (m != null) {
+                _selectedYearMonth.value = m.yearMonth
+                _selectedYear.value = m.year
+            }
             preferences.setActiveMonthId(newId)
-            _snackbarMessage.value = "تم نسخ البنود إلى «$newTitle»"
+            _snackbarMessage.value = "تم نسخ البنود إلى «${m?.title ?: newTitle}»"
         }
     }
 
     fun deleteMonth(monthId: Long) {
         viewModelScope.launch {
-            val remainingId = repository.deleteMonth(monthId)
-            val nextId = remainingId ?: repository.resetToDefaultDecember()
-            _activeMonthId.value = nextId
-            preferences.setActiveMonthId(nextId)
+            val remaining = repository.deleteMonth(monthId)
+            val nextMonth = remaining ?: repository.ensureSeeded()
+            _activeMonthId.value = nextMonth.id
+            _selectedYearMonth.value = nextMonth.yearMonth
+            _selectedYear.value = nextMonth.year
+            preferences.setActiveMonthId(nextMonth.id)
             _snackbarMessage.value = "تم حذف الدورة الشهرية"
         }
     }
@@ -238,9 +353,21 @@ class BudgetViewModel(
     fun createDefaultDecemberTemplate() {
         viewModelScope.launch {
             val newId = repository.resetToDefaultDecember()
+            val m = repository.getMonthById(newId)
             _activeMonthId.value = newId
+            if (m != null) {
+                _selectedYearMonth.value = m.yearMonth
+                _selectedYear.value = m.year
+            }
             preferences.setActiveMonthId(newId)
-            _snackbarMessage.value = "تم إضافة قالب ديسمبر 2026 الافتراضي"
+            _snackbarMessage.value = "تم إضافة قالب ${m?.title.orEmpty()}"
+        }
+    }
+
+    fun setSalaryReceipt(received: Boolean, receivedDate: Long? = null) {
+        val monthId = _activeMonthId.value ?: return
+        viewModelScope.launch {
+            repository.setSalaryReceipt(monthId, received, receivedDate)
         }
     }
 
@@ -291,10 +418,10 @@ class BudgetViewModel(
         }
     }
 
-    fun addSubItem(categoryId: Long, name: String, amount: Double, maxSlider: Double?) {
+    fun addSubItem(categoryId: Long, name: String, amount: Double, maxSlider: Double?, dueDate: Long? = null) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            repository.addSubItem(categoryId, name, amount, maxSlider)
+            repository.addSubItem(categoryId, name, amount, maxSlider, dueDate)
             _snackbarMessage.value = "تم إضافة «${name.trim()}»"
         }
     }
@@ -305,28 +432,53 @@ class BudgetViewModel(
         }
     }
 
-    fun updateSubItemDetails(itemId: Long, name: String, amount: Double, maxSlider: Double) {
+    fun updateSubItemDetails(itemId: Long, name: String, amount: Double, maxSlider: Double, dueDate: Long? = null) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            repository.updateSubItemDetails(itemId, name, amount, maxSlider)
+            repository.updateSubItemDetails(itemId, name, amount, maxSlider, dueDate)
             _snackbarMessage.value = "تم تحديث «${name.trim()}»"
         }
     }
 
-    fun addIncomeEntry(name: String, type: String, amount: Double) {
+    fun updateSubItemDueDate(itemId: Long, dueDate: Long?) {
+        viewModelScope.launch {
+            repository.updateSubItemDueDate(itemId, dueDate)
+        }
+    }
+
+    fun addIncomeEntry(
+        name: String,
+        type: String,
+        amount: Double,
+        isReceived: Boolean = false,
+        receivedDate: Long? = null
+    ) {
         val monthId = _activeMonthId.value ?: return
         if (name.isBlank() || amount <= 0.0) return
         viewModelScope.launch {
-            repository.addIncomeEntry(monthId, name, type, amount)
+            repository.addIncomeEntry(monthId, name, type, amount, isReceived, receivedDate)
             _snackbarMessage.value = "تم إضافة دخل «${name.trim()}»"
         }
     }
 
-    fun updateIncomeEntry(entryId: Long, name: String, type: String, amount: Double) {
+    fun updateIncomeEntry(
+        entryId: Long,
+        name: String,
+        type: String,
+        amount: Double,
+        isReceived: Boolean? = null,
+        receivedDate: Long? = null
+    ) {
         if (name.isBlank() || amount <= 0.0) return
         viewModelScope.launch {
-            repository.updateIncomeEntry(entryId, name, type, amount)
+            repository.updateIncomeEntry(entryId, name, type, amount, isReceived, receivedDate)
             _snackbarMessage.value = "تم تحديث بند الدخل"
+        }
+    }
+
+    fun setIncomeEntryReceipt(entryId: Long, isReceived: Boolean, receivedDate: Long? = null) {
+        viewModelScope.launch {
+            repository.setIncomeEntryReceipt(entryId, isReceived, receivedDate)
         }
     }
 
@@ -344,10 +496,10 @@ class BudgetViewModel(
         }
     }
 
-    fun setSubItemPayment(itemId: Long, paidAmount: Double, isMarkedPaid: Boolean) {
+    fun setSubItemPayment(itemId: Long, paidAmount: Double, isMarkedPaid: Boolean, paidDate: Long? = null) {
         DiagnosticLogger.log(DiagnosticCategory.CLICK, "Set payment item #$itemId paid=$paidAmount full=$isMarkedPaid")
         viewModelScope.launch {
-            repository.setSubItemPayment(itemId, paidAmount, isMarkedPaid)
+            repository.setSubItemPayment(itemId, paidAmount, isMarkedPaid, paidDate)
             _snackbarMessage.value = when {
                 isMarkedPaid -> "تم تسجيل البند: مدفوع بالكامل ✔️"
                 paidAmount > 0.0 -> "تم تسجيل دفع جزئي: ${formatCurrency(paidAmount)}"
@@ -392,13 +544,15 @@ class BudgetViewModel(
                     ?: throw IllegalStateException("لا توجد دورة شهرية نشطة حالياً.")
                 val recentHistory = repository.getRecentChatMessages(limit = 10)
                 val snapshotText = repository.formatSummaryForPrompt(currentSummary)
+                val multiMonthHistory = repository.formatMultiMonthHistoryForPrompt(monthId)
 
                 val result = aiService.processBudgetMessage(
                     apiKey = apiKey,
                     modelName = geminiModel.value,
                     userMessage = text,
                     budgetSnapshotText = snapshotText,
-                    recentHistory = recentHistory
+                    recentHistory = recentHistory,
+                    multiMonthHistoryText = multiMonthHistory
                 )
 
                 val executedNotes = mutableListOf<String>()

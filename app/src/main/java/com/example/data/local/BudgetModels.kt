@@ -51,6 +51,8 @@ data class BudgetSummary(
     val extraIncentives: Double,
     val incomeEntries: List<IncomeEntryEntity>,
     val totalIncome: Double,
+    val totalReceivedIncome: Double,
+    val receivedEntriesCount: Int,
     val totalCommitments: Double,
     val totalPaid: Double,
     val totalRemaining: Double,
@@ -63,9 +65,12 @@ data class BudgetSummary(
 ) {
     val isDeficit: Boolean get() = surplusOrDeficit < 0.0
     val totalItemsCount: Int get() = paidItemsCount + partialItemsCount + unpaidItemsCount
-    val cashOnHandAfterPaid: Double get() = totalIncome - totalPaid
+    val pendingIncome: Double get() = max(0.0, totalIncome - totalReceivedIncome)
+    val cashOnHandAfterPaid: Double get() = totalReceivedIncome - totalPaid
     val paidProgressFraction: Float
         get() = if (totalCommitments > 0.0) (totalPaid / totalCommitments).toFloat().coerceIn(0f, 1f) else 0f
+    val receivedProgressFraction: Float
+        get() = if (totalIncome > 0.0) (totalReceivedIncome / totalIncome).toFloat().coerceIn(0f, 1f) else 0f
 }
 
 fun buildBudgetSummary(
@@ -81,6 +86,12 @@ fun buildBudgetSummary(
     val extraFromEntries = incomeEntries.sumOf { it.amount }
     val extra = if (incomeEntries.isNotEmpty()) extraFromEntries else (month.extraIncentives ?: 0.0)
     val totalIncome = baseSalary + extra
+
+    val receivedBase = if (month.salaryReceived) baseSalary else 0.0
+    val receivedExtra = incomeEntries.filter { it.isReceived }.sumOf { it.amount }
+    val totalReceived = receivedBase + receivedExtra
+    val receivedEntriesCount = incomeEntries.count { it.isReceived }
+
     val surplus = totalIncome - totalCommitments
     val ratio = if (totalIncome > 0.0) (surplus / totalIncome) * 100.0 else 0.0
 
@@ -123,6 +134,8 @@ fun buildBudgetSummary(
         extraIncentives = extra,
         incomeEntries = incomeEntries,
         totalIncome = totalIncome,
+        totalReceivedIncome = totalReceived,
+        receivedEntriesCount = receivedEntriesCount,
         totalCommitments = totalCommitments,
         totalPaid = totalPaid,
         totalRemaining = totalRemaining,

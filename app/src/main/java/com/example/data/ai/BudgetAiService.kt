@@ -83,7 +83,8 @@ private val SYSTEM_INSTRUCTION_TEXT = """
 7. addCategory: إضافة قسم رئيسي جديد (ضع categoryName و colorHex مثل #14B8A6).
 8. getBudgetSummary: عند طلب ملخص أو تحليل الميزانية دون تعديل.
 
-إذا كان السؤال نصيحة مالية أو تحليلاً دون أمر تعديل، اترك مصفوفة actions فارغة وأجب باختصار مستنداً إلى أرقام الميزانية الفعلية المرفقة فقط.
+إذا كان السؤال نصيحة مالية أو تحليلاً أو مقارنة مع شهور سابقة دون أمر تعديل، اترك مصفوفة actions فارغة وأجب باختصار مستنداً إلى أرقام الميزانية الفعلية وتاريخ الشهور المرفق فقط.
+انتبه لحالة الاستلام للراتب والحوافز (محصّل فعلياً مقابل متوقع) وتواريخ الاستحقاق والسداد وحالة إقفال الشهر عند الإجابة.
 لا تخترع بنوداً أو أرقاماً غير موجودة في حالة الميزانية المرفقة.
 """.trimIndent()
 
@@ -98,7 +99,8 @@ class BudgetAiService {
         modelName: String,
         userMessage: String,
         budgetSnapshotText: String,
-        recentHistory: List<ChatMessageEntity>
+        recentHistory: List<ChatMessageEntity>,
+        multiMonthHistoryText: String = ""
     ): AiBudgetResult {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
@@ -118,9 +120,15 @@ class BudgetAiService {
             }
         }
 
+        val historySection = if (multiMonthHistoryText.isNotBlank()) {
+            "\n\nملخص الشهور الأخرى والتاريخ المالي:\n$multiMonthHistoryText"
+        } else {
+            ""
+        }
+
         val fullPrompt = """
-حالة الميزانية الحالية:
-$budgetSnapshotText
+حالة الميزانية للشهر النشط:
+$budgetSnapshotText$historySection
 
 آخر رسائل المحادثة:
 $historyText

@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
@@ -53,6 +54,7 @@ import com.example.data.local.SubItemEntity
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.PresetCategoryColors
 import com.example.util.formatCurrency
+import com.example.util.formatFullArabicDate
 import com.example.util.formatPlainNumberForInput
 import com.example.util.parseHexColor
 import com.example.util.parseLocalizedDouble
@@ -176,7 +178,7 @@ fun SubItemEditorDialog(
     categoryName: String,
     existingItem: SubItemEntity?,
     onDismiss: () -> Unit,
-    onSave: (name: String, amount: Double, maxSlider: Double?) -> Unit
+    onSave: (name: String, amount: Double, maxSlider: Double?, dueDate: Long?) -> Unit
 ) {
     var name by remember(existingItem) { mutableStateOf(existingItem?.name.orEmpty()) }
     var amountText by remember(existingItem) {
@@ -189,6 +191,8 @@ fun SubItemEditorDialog(
             if (existingItem != null) formatPlainNumberForInput(existingItem.maxSlider) else ""
         )
     }
+    var dueDate by remember(existingItem) { mutableStateOf(existingItem?.dueDate) }
+    var showDueDatePicker by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -240,6 +244,23 @@ fun SubItemEditorDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                OutlinedButton(
+                    onClick = { showDueDatePicker = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CalendarToday,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = dueDate?.let { "تاريخ الاستحقاق: ${formatFullArabicDate(it)}" }
+                            ?: "تحديد تاريخ الاستحقاق (اختياري)"
+                    )
+                }
             }
         },
         confirmButton = {
@@ -248,7 +269,7 @@ fun SubItemEditorDialog(
                     val amount = parseLocalizedDouble(amountText) ?: 0.0
                     val maxSlider = parseLocalizedDouble(maxSliderText)
                     if (name.isNotBlank()) {
-                        onSave(name.trim(), amount, maxSlider)
+                        onSave(name.trim(), amount, maxSlider, dueDate)
                     }
                 },
                 enabled = name.isNotBlank(),
@@ -263,6 +284,15 @@ fun SubItemEditorDialog(
             }
         }
     )
+
+    if (showDueDatePicker) {
+        ArabicDatePickerModal(
+            initialLocalDateMillis = dueDate,
+            onDateSelected = { picked -> dueDate = picked },
+            onDismiss = { showDueDatePicker = false },
+            onClearDate = { dueDate = null }
+        )
+    }
 }
 
 @Composable

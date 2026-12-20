@@ -107,6 +107,9 @@ private fun MainBudgetShell(
 ) {
     val summary by viewModel.budgetSummary.collectAsStateWithLifecycle()
     val allMonths by viewModel.allMonths.collectAsStateWithLifecycle()
+    val monthsByYearMonth by viewModel.monthsByYearMonth.collectAsStateWithLifecycle()
+    val selectedYear by viewModel.selectedYear.collectAsStateWithLifecycle()
+    val selectedYearMonth by viewModel.selectedYearMonth.collectAsStateWithLifecycle()
     val activeMonthId by viewModel.activeMonthId.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val chatSendState by viewModel.chatSendState.collectAsStateWithLifecycle()
@@ -223,12 +226,21 @@ private fun MainBudgetShell(
                 userAvatarUrl = null,
                 summary = summary,
                 allMonths = allMonths,
+                monthsByYearMonth = monthsByYearMonth,
+                selectedYear = selectedYear,
+                selectedYearMonth = selectedYearMonth,
                 isDarkTheme = isDarkTheme,
                 crashCount = crashes.size,
                 onOpenFaultPanel = { showFaultPanelSheet = true },
                 onEditProfileClick = { currentTab = AppTab.SETTINGS },
                 onToggleDarkTheme = viewModel::toggleDarkTheme,
+                onSelectYear = viewModel::selectYear,
+                onSelectYearMonth = viewModel::selectYearMonth,
                 onSelectMonth = viewModel::selectMonth,
+                onCreateEmptyForYearMonth = viewModel::createEmptyMonthForYearMonth,
+                onCloneIntoYearMonth = { targetYm -> viewModel.cloneIntoYearMonth(targetYm) },
+                onCloseMonthAndRollover = viewModel::closeMonthAndRollover,
+                onReopenMonth = viewModel::reopenMonth,
                 onCreateMonth = { title, salary, clone ->
                     if (clone) {
                         viewModel.cloneCurrentMonth(title, salary)
@@ -237,12 +249,15 @@ private fun MainBudgetShell(
                     }
                 },
                 onBaseSalaryChange = viewModel::updateMonthlyIncome,
+                onSalaryReceiptChange = viewModel::setSalaryReceipt,
                 onExtraIncentivesChange = viewModel::updateExtraIncentives,
                 onAddIncomeEntry = viewModel::addIncomeEntry,
                 onUpdateIncomeEntry = viewModel::updateIncomeEntry,
+                onIncomeEntryReceiptChange = viewModel::setIncomeEntryReceipt,
                 onDeleteIncomeEntry = viewModel::deleteIncomeEntry,
                 onToggleSubItemPaid = viewModel::toggleSubItemPaid,
                 onSetSubItemPayment = viewModel::setSubItemPayment,
+                onUpdateSubItemDueDate = viewModel::updateSubItemDueDate,
                 onToggleCategoryExpanded = viewModel::toggleCategoryExpanded,
                 onAddCategory = viewModel::addCategory,
                 onUpdateCategory = viewModel::updateCategory,

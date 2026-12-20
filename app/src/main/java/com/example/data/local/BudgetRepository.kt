@@ -2,9 +2,19 @@ package com.example.data.local
 
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
+import com.example.util.currentYearMonth
 import com.example.util.formatCurrency
+import com.example.util.formatFullArabicDate
 import com.example.util.formatPercent
+import com.example.util.formatShortArabicDate
+import com.example.util.isOverdueDate
+import com.example.util.monthDiff
+import com.example.util.monthTitleAr
+import com.example.util.parseYearMonth
 import com.example.util.sanitizeHexColor
+import com.example.util.shiftEpochMillisByMonths
+import com.example.util.shiftYearMonth
+import com.example.util.startOfTodayMillis
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +28,7 @@ import kotlin.math.max
 
 data class BackupImportStats(
     val activeMonthId: Long,
+    val activeYearMonth: String,
     val monthsCount: Int,
     val categoriesCount: Int,
     val itemsCount: Int,
@@ -48,22 +59,53 @@ class BudgetRepository(
         }
     }
 
-    suspend fun ensureSeeded(): Long = withContext(Dispatchers.IO) {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeBudgetSummaryByYearMonth(yearMonth: String): Flow<BudgetSummary?> {
+        return dao.observeMonthByYearMonth(yearMonth).flatMapLatest { month ->
+            if (month == null) {
+                flowOf(null)
+            } else {
+                combine(
+                    dao.observeCategoriesForMonth(month.id),
+                    dao.observeSubItemsForMonth(month.id),
+                    dao.observeIncomeEntriesForMonth(month.id)
+                ) { categories, items, incomeEntries ->
+                    buildBudgetSummary(month, categories, items, incomeEntries)
+                }
+            }
+        }
+    }
+
+    suspend fun ensureSeeded(): MonthEntity = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val count = dao.getMonthCount()
-        val activeId = if (count == 0) {
-            val id = AsserWalletDatabase.seedDefaultDecemberMonth(dao)
+        val activeMonth = if (count == 0) {
+            val ym = currentYearMonth()
+            val id = AsserWalletDatabase.seedDefaultDecemberMonth(dao, ym)
             DiagnosticLogger.log(
                 DiagnosticCategory.DB,
-                "Seeded default December 2026 budget",
+                "Seeded default budget for $ym",
                 System.currentTimeMillis() - start
             )
-            id
+            dao.getMonthById(id)!!
         } else {
-            val latest = dao.getLatestMonth()
-            latest?.id ?: AsserWalletDatabase.seedDefaultDecemberMonth(dao)
+            dao.getMonthByYearMonth(currentYearMonth())
+                ?: dao.getLatestMonth()
+                ?: run {
+                    val ym = currentYearMonth()
+                    val id = AsserWalletDatabase.seedDefaultDecemberMonth(dao, ym)
+                    dao.getMonthById(id)!!
+                }
         }
-        activeId
+        activeMonth
+    }
+
+    suspend fun getMonthByYearMonth(yearMonth: String): MonthEntity? = withContext(Dispatchers.IO) {
+        dao.getMonthByYearMonth(yearMonth)
+    }
+
+    suspend fun getMonthById(monthId: Long): MonthEntity? = withContext(Dispatchers.IO) {
+        dao.getMonthById(monthId)
     }
 
     suspend fun setMonthlyIncome(monthId: Long, amount: Double) = withContext(Dispatchers.IO) {
@@ -77,8 +119,22 @@ class BudgetRepository(
         )
     }
 
+    suspend fun setSalaryReceipt(
+        monthId: Long,
+        received: Boolean,
+        receivedDate: Long? = null
+    ) = withContext(Dispatchers.IO) {
+        val finalDate = if (received) (receivedDate ?: startOfTodayMillis()) else null
+        dao.updateSalaryReceipt(monthId, received, finalDate)
+        DiagnosticLogger.log(
+            DiagnosticCategory.DB,
+            "Salary receipt updated: received=$received"
+        )
+    }
+
     suspend fun setExtraIncentives(monthId: Long, amount: Double?) = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
+        val month = dao.getMonthById(monthId) ?: return@withContext
         val label = "حوافز إضافية من العمل"
         dao.deleteIncomeEntriesByName(monthId, label)
         dao.updateExtraIncentives(monthId, null)
@@ -88,7 +144,10 @@ class BudgetRepository(
                     monthId = monthId,
                     name = label,
                     type = "حافز عمل",
-                    amount = max(0.0, amount)
+                    amount = max(0.0, amount),
+                    yearMonth = month.yearMonth,
+                    isReceived = false,
+                    receivedDate = null
                 )
             )
         }
@@ -103,16 +162,23 @@ class BudgetRepository(
         monthId: Long,
         name: String,
         type: String,
-        amount: Double
+        amount: Double,
+        isReceived: Boolean = false,
+        receivedDate: Long? = null
     ): Long = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
+        val month = dao.getMonthById(monthId)
         val safe = max(0.0, amount)
+        val finalDate = if (isReceived) (receivedDate ?: startOfTodayMillis()) else null
         val id = dao.insertIncomeEntry(
             IncomeEntryEntity(
                 monthId = monthId,
                 name = name.trim().ifEmpty { "دخل إضافي" },
                 type = type.trim().ifEmpty { "دخل متنوع" },
-                amount = safe
+                amount = safe,
+                yearMonth = month?.yearMonth.orEmpty(),
+                isReceived = isReceived,
+                receivedDate = finalDate
             )
         )
         DiagnosticLogger.log(
@@ -127,16 +193,30 @@ class BudgetRepository(
         entryId: Long,
         name: String,
         type: String,
-        amount: Double
+        amount: Double,
+        isReceived: Boolean? = null,
+        receivedDate: Long? = null
     ) = withContext(Dispatchers.IO) {
         val safe = max(0.0, amount)
-        dao.updateIncomeEntry(
-            entryId = entryId,
-            name = name.trim().ifEmpty { "دخل إضافي" },
-            type = type.trim().ifEmpty { "دخل متنوع" },
-            amount = safe
-        )
+        val safeName = name.trim().ifEmpty { "دخل إضافي" }
+        val safeType = type.trim().ifEmpty { "دخل متنوع" }
+        if (isReceived != null) {
+            val finalDate = if (isReceived) (receivedDate ?: startOfTodayMillis()) else null
+            dao.updateIncomeEntryFull(entryId, safeName, safeType, safe, isReceived, finalDate)
+        } else {
+            dao.updateIncomeEntry(entryId, safeName, safeType, safe)
+        }
         DiagnosticLogger.log(DiagnosticCategory.DB, "Updated income entry: $name")
+    }
+
+    suspend fun setIncomeEntryReceipt(
+        entryId: Long,
+        isReceived: Boolean,
+        receivedDate: Long? = null
+    ) = withContext(Dispatchers.IO) {
+        val finalDate = if (isReceived) (receivedDate ?: startOfTodayMillis()) else null
+        dao.updateIncomeEntryReceipt(entryId, isReceived, finalDate)
+        DiagnosticLogger.log(DiagnosticCategory.DB, "Income entry #$entryId received=$isReceived")
     }
 
     suspend fun deleteIncomeEntry(entryId: Long) = withContext(Dispatchers.IO) {
@@ -151,78 +231,187 @@ class BudgetRepository(
         }
     }
 
-    suspend fun createMonth(title: String, income: Double, extraIncentives: Double? = null): Long =
-        withContext(Dispatchers.IO) {
-            val start = System.currentTimeMillis()
-            val id = dao.insertMonth(
-                MonthEntity(
-                    title = title.trim().ifEmpty { "دورة شهرية جديدة" },
-                    monthlyIncome = max(0.0, income),
-                    extraIncentives = extraIncentives?.let { max(0.0, it) }
+    suspend fun createMonth(
+        title: String,
+        income: Double,
+        extraIncentives: Double? = null,
+        explicitYearMonth: String? = null
+    ): Long = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val ym = explicitYearMonth?.takeIf { it.isNotBlank() } ?: findNextAvailableYearMonth()
+        val existing = dao.getMonthByYearMonth(ym)
+        if (existing != null) return@withContext existing.id
+
+        val (year, monthNum) = parseYearMonth(ym)
+        val id = dao.insertMonth(
+            MonthEntity(
+                title = title.trim().ifEmpty { monthTitleAr(ym) },
+                monthlyIncome = max(0.0, income),
+                extraIncentives = extraIncentives?.let { max(0.0, it) },
+                yearMonth = ym,
+                year = year,
+                month = monthNum,
+                salaryReceived = false,
+                salaryReceivedDate = null,
+                isClosed = false,
+                closedAt = null
+            )
+        )
+        DiagnosticLogger.log(
+            DiagnosticCategory.DB,
+            "Created month: $ym ($title)",
+            System.currentTimeMillis() - start
+        )
+        id
+    }
+
+    suspend fun cloneMonth(
+        sourceMonthId: Long,
+        newTitle: String,
+        newIncome: Double? = null,
+        targetYearMonth: String? = null
+    ): Long = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val source = dao.getMonthById(sourceMonthId)
+            ?: return@withContext AsserWalletDatabase.seedDefaultDecemberMonth(dao, targetYearMonth ?: currentYearMonth())
+        val ym = targetYearMonth?.takeIf { it.isNotBlank() } ?: findNextAvailableYearMonth(base = source.yearMonth)
+        val existing = dao.getMonthByYearMonth(ym)
+        if (existing != null) return@withContext existing.id
+
+        val (year, monthNum) = parseYearMonth(ym)
+        val deltaMonths = monthDiff(source.yearMonth, ym)
+
+        val newMonthId = dao.insertMonth(
+            MonthEntity(
+                title = newTitle.trim().ifEmpty { monthTitleAr(ym) },
+                monthlyIncome = max(0.0, newIncome ?: source.monthlyIncome),
+                extraIncentives = null,
+                yearMonth = ym,
+                year = year,
+                month = monthNum,
+                salaryReceived = false,
+                salaryReceivedDate = null,
+                isClosed = false,
+                closedAt = null
+            )
+        )
+
+        // Clone income entries with reset receipt status
+        val sourceIncome = dao.getIncomeEntriesForMonth(sourceMonthId)
+        for (entry in sourceIncome) {
+            dao.insertIncomeEntry(
+                IncomeEntryEntity(
+                    monthId = newMonthId,
+                    name = entry.name,
+                    type = entry.type,
+                    amount = entry.amount,
+                    yearMonth = ym,
+                    isReceived = false,
+                    receivedDate = null
                 )
             )
-            DiagnosticLogger.log(
-                DiagnosticCategory.DB,
-                "Created month: $title",
-                System.currentTimeMillis() - start
-            )
-            id
         }
 
-    suspend fun cloneMonth(sourceMonthId: Long, newTitle: String, newIncome: Double? = null): Long =
-        withContext(Dispatchers.IO) {
-            val start = System.currentTimeMillis()
-            val source = dao.getMonthById(sourceMonthId)
-                ?: return@withContext AsserWalletDatabase.seedDefaultDecemberMonth(dao)
-            val newMonthId = dao.insertMonth(
-                MonthEntity(
-                    title = newTitle.trim().ifEmpty { "نسخة من ${source.title}" },
-                    monthlyIncome = max(0.0, newIncome ?: source.monthlyIncome),
-                    extraIncentives = null // Reset extra incentives for the new month
+        // Clone categories & sub-items with reset paid status and shifted dueDate
+        val sourceCategories = dao.getCategoriesForMonth(sourceMonthId)
+        for (cat in sourceCategories) {
+            val newCatId = dao.insertCategory(
+                CategoryEntity(
+                    monthId = newMonthId,
+                    name = cat.name,
+                    colorHex = cat.colorHex,
+                    sortOrder = cat.sortOrder,
+                    isExpanded = cat.isExpanded,
+                    yearMonth = ym
                 )
             )
-            val sourceCategories = dao.getCategoriesForMonth(sourceMonthId)
-            for (cat in sourceCategories) {
-                val newCatId = dao.insertCategory(
-                    CategoryEntity(
-                        monthId = newMonthId,
-                        name = cat.name,
-                        colorHex = cat.colorHex,
-                        sortOrder = cat.sortOrder,
-                        isExpanded = cat.isExpanded
+            val sourceItems = dao.getSubItemsForCategory(cat.id)
+            for (item in sourceItems) {
+                val shiftedDueDate = item.dueDate?.let { shiftEpochMillisByMonths(it, deltaMonths) }
+                dao.insertSubItem(
+                    SubItemEntity(
+                        categoryId = newCatId,
+                        name = item.name,
+                        amount = item.amount,
+                        maxSlider = item.maxSlider,
+                        sortOrder = item.sortOrder,
+                        paidAmount = 0.0,
+                        isMarkedPaid = false,
+                        yearMonth = ym,
+                        dueDate = shiftedDueDate,
+                        paidDate = null
                     )
                 )
-                val sourceItems = dao.getSubItemsForCategory(cat.id)
-                for (item in sourceItems) {
-                    dao.insertSubItem(
-                        SubItemEntity(
-                            categoryId = newCatId,
-                            name = item.name,
-                            amount = item.amount,
-                            maxSlider = item.maxSlider,
-                            sortOrder = item.sortOrder
-                        )
-                    )
-                }
             }
-            DiagnosticLogger.log(
-                DiagnosticCategory.DB,
-                "Cloned month into $newTitle",
-                System.currentTimeMillis() - start
-            )
-            newMonthId
+        }
+        DiagnosticLogger.log(
+            DiagnosticCategory.DB,
+            "Cloned ${source.yearMonth} -> $ym (delta=$deltaMonths)",
+            System.currentTimeMillis() - start
+        )
+        newMonthId
+    }
+
+    suspend fun closeMonthAndRollover(
+        monthId: Long,
+        cloneToNext: Boolean
+    ): MonthEntity? = withContext(Dispatchers.IO) {
+        val month = dao.getMonthById(monthId) ?: return@withContext null
+        dao.updateMonthClosedState(monthId, closed = true, closedAt = System.currentTimeMillis())
+        DiagnosticLogger.log(DiagnosticCategory.DB, "Closed month ${month.yearMonth}")
+
+        if (!cloneToNext) {
+            return@withContext dao.getMonthById(monthId)
         }
 
-    suspend fun deleteMonth(monthId: Long): Long? = withContext(Dispatchers.IO) {
+        val nextYm = shiftYearMonth(month.yearMonth, 1)
+        val existingNext = dao.getMonthByYearMonth(nextYm)
+        if (existingNext != null) {
+            return@withContext existingNext
+        }
+
+        val nextId = cloneMonth(
+            sourceMonthId = monthId,
+            newTitle = monthTitleAr(nextYm),
+            newIncome = month.monthlyIncome,
+            targetYearMonth = nextYm
+        )
+        dao.getMonthById(nextId)
+    }
+
+    suspend fun reopenMonth(monthId: Long) = withContext(Dispatchers.IO) {
+        dao.updateMonthClosedState(monthId, closed = false, closedAt = null)
+        DiagnosticLogger.log(DiagnosticCategory.DB, "Reopened month #$monthId")
+    }
+
+    suspend fun deleteMonth(monthId: Long): MonthEntity? = withContext(Dispatchers.IO) {
         dao.deleteMonthById(monthId)
-        val latest = dao.getLatestMonth()
-        latest?.id
+        dao.getLatestMonth()
     }
 
     suspend fun resetToDefaultDecember(): Long = withContext(Dispatchers.IO) {
-        val id = AsserWalletDatabase.seedDefaultDecemberMonth(dao)
-        DiagnosticLogger.log(DiagnosticCategory.DB, "Created fresh December 2026 default template")
+        val targetYm = findNextAvailableYearMonth(preferCurrentFirst = true)
+        val id = AsserWalletDatabase.seedDefaultDecemberMonth(dao, targetYm)
+        DiagnosticLogger.log(DiagnosticCategory.DB, "Created default template for $targetYm")
         id
+    }
+
+    private suspend fun findNextAvailableYearMonth(
+        base: String? = null,
+        preferCurrentFirst: Boolean = false
+    ): String {
+        val existingYms = dao.getAllMonths().map { it.yearMonth }.toSet()
+        if (preferCurrentFirst) {
+            val cur = currentYearMonth()
+            if (cur !in existingYms) return cur
+        }
+        var candidate = shiftYearMonth(base ?: dao.getLatestMonth()?.yearMonth ?: currentYearMonth(), 1)
+        var attempts = 0
+        while (candidate in existingYms && attempts < 120) {
+            candidate = shiftYearMonth(candidate, 1)
+            attempts++
+        }
+        return candidate
     }
 
     suspend fun toggleCategoryExpanded(categoryId: Long, expanded: Boolean) =
@@ -233,6 +422,7 @@ class BudgetRepository(
     suspend fun addCategory(monthId: Long, name: String, colorHex: String): Long =
         withContext(Dispatchers.IO) {
             val start = System.currentTimeMillis()
+            val month = dao.getMonthById(monthId)
             val existing = dao.getCategoriesForMonth(monthId)
             val id = dao.insertCategory(
                 CategoryEntity(
@@ -240,7 +430,8 @@ class BudgetRepository(
                     name = name.trim(),
                     colorHex = sanitizeHexColor(colorHex),
                     sortOrder = existing.size,
-                    isExpanded = true
+                    isExpanded = true,
+                    yearMonth = month?.yearMonth.orEmpty()
                 )
             )
             DiagnosticLogger.log(
@@ -265,19 +456,23 @@ class BudgetRepository(
         categoryId: Long,
         name: String,
         amount: Double,
-        maxSlider: Double? = null
+        maxSlider: Double? = null,
+        dueDate: Long? = null
     ): Long = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val safeAmount = max(0.0, amount)
         val computedMax = computeSliderMax(safeAmount, maxSlider)
         val existing = dao.getSubItemsForCategory(categoryId)
+        val yearMonth = dao.getCategoryById(categoryId)?.yearMonth.orEmpty()
         val id = dao.insertSubItem(
             SubItemEntity(
                 categoryId = categoryId,
                 name = name.trim(),
                 amount = safeAmount,
                 maxSlider = computedMax,
-                sortOrder = existing.size
+                sortOrder = existing.size,
+                yearMonth = yearMonth,
+                dueDate = dueDate
             )
         )
         DiagnosticLogger.log(
@@ -305,7 +500,8 @@ class BudgetRepository(
         itemId: Long,
         name: String,
         amount: Double,
-        maxSlider: Double
+        maxSlider: Double,
+        dueDate: Long? = null
     ) = withContext(Dispatchers.IO) {
         val safeAmount = max(0.0, amount)
         val safeMax = max(max(safeAmount, maxSlider), 100.0)
@@ -315,14 +511,20 @@ class BudgetRepository(
             existing.isMarkedPaid -> safeAmount
             else -> existing.paidAmount.coerceIn(0.0, safeAmount)
         }
-        dao.updateSubItemDetailsAndPaid(itemId, name.trim(), safeAmount, safeMax, nextPaid)
+        dao.updateSubItemDetailsAndPaid(itemId, name.trim(), safeAmount, safeMax, nextPaid, dueDate)
         DiagnosticLogger.log(DiagnosticCategory.DB, "Updated sub-item: $name")
+    }
+
+    suspend fun updateSubItemDueDate(itemId: Long, dueDate: Long?) = withContext(Dispatchers.IO) {
+        dao.updateSubItemDueDate(itemId, dueDate)
+        DiagnosticLogger.log(DiagnosticCategory.DB, "Updated due date for item #$itemId")
     }
 
     suspend fun setSubItemPayment(
         itemId: Long,
         paidAmount: Double,
-        isMarkedPaid: Boolean
+        isMarkedPaid: Boolean,
+        paidDate: Long? = null
     ) = withContext(Dispatchers.IO) {
         val existing = dao.getSubItemById(itemId) ?: return@withContext
         val finalPaid = if (isMarkedPaid) {
@@ -331,7 +533,16 @@ class BudgetRepository(
             paidAmount.coerceIn(0.0, existing.amount)
         }
         val finalMarked = isMarkedPaid || (existing.amount > 0.0 && finalPaid >= existing.amount - 0.01)
-        dao.updateSubItemPayment(itemId, if (finalMarked) existing.amount else finalPaid, finalMarked)
+        val finalPaidDate = when {
+            finalMarked || finalPaid > 0.0 -> paidDate ?: existing.paidDate ?: startOfTodayMillis()
+            else -> null
+        }
+        dao.updateSubItemPayment(
+            itemId = itemId,
+            paidAmount = if (finalMarked) existing.amount else finalPaid,
+            isMarkedPaid = finalMarked,
+            paidDate = finalPaidDate
+        )
         DiagnosticLogger.log(
             DiagnosticCategory.DB,
             "Payment updated for ${existing.name}: paid=${formatCurrency(if (finalMarked) existing.amount else finalPaid)}"
@@ -341,9 +552,9 @@ class BudgetRepository(
     suspend fun toggleSubItemPaid(itemId: Long) = withContext(Dispatchers.IO) {
         val existing = dao.getSubItemById(itemId) ?: return@withContext
         if (existing.paymentStatus() == PaymentStatus.PAID) {
-            dao.updateSubItemPayment(itemId, 0.0, false)
+            dao.updateSubItemPayment(itemId, 0.0, false, null)
         } else {
-            dao.updateSubItemPayment(itemId, existing.amount, true)
+            dao.updateSubItemPayment(itemId, existing.amount, true, startOfTodayMillis())
         }
     }
 
@@ -389,6 +600,36 @@ class BudgetRepository(
             buildBudgetSummary(month, categories, items, incomeEntries)
         }
 
+    suspend fun formatMultiMonthHistoryForPrompt(
+        activeMonthId: Long,
+        limit: Int = 6
+    ): String = withContext(Dispatchers.IO) {
+        val allMonths = dao.getAllMonths()
+            .filter { it.id != activeMonthId }
+            .take(limit)
+        if (allMonths.isEmpty()) {
+            return@withContext "لا توجد شهور أخرى محفوظة للمقارنة بعد."
+        }
+        val sb = StringBuilder()
+        allMonths.forEach { m ->
+            val cats = dao.getCategoriesForMonth(m.id)
+            val items = dao.getSubItemsForMonth(m.id)
+            val incomeEntries = dao.getIncomeEntriesForMonth(m.id)
+            val s = buildBudgetSummary(m, cats, items, incomeEntries)
+            val stateLabel = if (m.isClosed) "مقفل" else "مفتوح"
+            val resultLabel = if (s.isDeficit) "عجز" else "فائض"
+            sb.appendLine(
+                "- ${m.title} (${m.yearMonth}) [$stateLabel]: دخل متوقع ${formatCurrency(s.totalIncome)} (محصّل ${formatCurrency(s.totalReceivedIncome)}) | التزامات ${formatCurrency(s.totalCommitments)} (مدفوع ${formatCurrency(s.totalPaid)}) | $resultLabel ${formatCurrency(s.surplusOrDeficit, showPositiveSign = true)}"
+            )
+            if (s.categories.isNotEmpty()) {
+                val topCats = s.categories.sortedByDescending { it.totalAmount }.take(3)
+                    .joinToString("، ") { "${it.category.name}: ${formatCurrency(it.totalAmount)}" }
+                sb.appendLine("  أبرز الأقسام: $topCats")
+            }
+        }
+        sb.toString().trim()
+    }
+
     suspend fun findAndSetSubItemAmount(
         monthId: Long,
         itemName: String,
@@ -433,7 +674,14 @@ class BudgetRepository(
             ?: categories.firstOrNull()
             ?: run {
                 val newId = addCategory(monthId, categoryName.ifBlank { "التزامات إضافية" }, "#1EB980")
-                CategoryEntity(id = newId, monthId = monthId, name = categoryName.ifBlank { "التزامات إضافية" }, colorHex = "#1EB980")
+                val m = dao.getMonthById(monthId)
+                CategoryEntity(
+                    id = newId,
+                    monthId = monthId,
+                    name = categoryName.ifBlank { "التزامات إضافية" },
+                    colorHex = "#1EB980",
+                    yearMonth = m?.yearMonth.orEmpty()
+                )
             }
         val safe = max(0.0, amount)
         addSubItem(targetCat.id, itemName, safe, null)
@@ -450,17 +698,31 @@ class BudgetRepository(
 
     fun formatSummaryForPrompt(summary: BudgetSummary): String {
         val sb = StringBuilder()
-        sb.appendLine("الدورة الشهرية: ${summary.month.title}")
-        sb.appendLine("الراتب الأساسي: ${formatCurrency(summary.baseSalary)}")
-        if (summary.incomeEntries.isEmpty()) {
-            sb.appendLine("الدخول الإضافية: لا توجد (0 ج)")
+        val m = summary.month
+        val closedLabel = if (m.isClosed) "مقفل" else "مفتوح"
+        sb.appendLine("الشهر النشط: ${m.title} (${m.yearMonth}) — الحالة: $closedLabel")
+        val salaryStatus = if (m.salaryReceived) {
+            val d = m.salaryReceivedDate?.let { " بتاريخ ${formatShortArabicDate(it)}" }.orEmpty()
+            "تم الاستلام$d"
         } else {
-            sb.appendLine("الدخول الإضافية (${formatCurrency(summary.extraIncentives)}):")
+            "لم ينزل بعد"
+        }
+        sb.appendLine("الراتب الأساسي: ${formatCurrency(summary.baseSalary)} — [$salaryStatus]")
+        if (summary.incomeEntries.isEmpty()) {
+            sb.appendLine("الدخول الإضافية/الحوافز: لا توجد (0 ج)")
+        } else {
+            sb.appendLine("الدخول الإضافية/الحوافز (${formatCurrency(summary.extraIncentives)}):")
             summary.incomeEntries.forEach { entry ->
-                sb.appendLine("  + ${entry.name} [${entry.type}]: ${formatCurrency(entry.amount)}")
+                val eStatus = if (entry.isReceived) {
+                    val d = entry.receivedDate?.let { " بتاريخ ${formatShortArabicDate(it)}" }.orEmpty()
+                    "تم الاستلام$d"
+                } else {
+                    "متوقع/لم يُستلم"
+                }
+                sb.appendLine("  + ${entry.name} [${entry.type}]: ${formatCurrency(entry.amount)} — [$eStatus]")
             }
         }
-        sb.appendLine("إجمالي الدخل المتاح: ${formatCurrency(summary.totalIncome)}")
+        sb.appendLine("إجمالي الدخل المتوقع: ${formatCurrency(summary.totalIncome)} | المحصل فعلياً: ${formatCurrency(summary.totalReceivedIncome)} | متبقي للتحصيل: ${formatCurrency(summary.pendingIncome)}")
         sb.appendLine("إجمالي الالتزامات: ${formatCurrency(summary.totalCommitments)}")
         sb.appendLine("تم دفعه فعلياً: ${formatCurrency(summary.totalPaid)} | المتبقي للسداد: ${formatCurrency(summary.totalRemaining)}")
         val statusLabel = if (summary.isDeficit) "العجز" else "الفائض"
@@ -470,11 +732,18 @@ class BudgetRepository(
             sb.appendLine("- قسم «${cw.category.name}» (لون ${cw.category.colorHex}) | الإجمالي: ${formatCurrency(cw.totalAmount)} (${formatPercent(cw.sharePercent)}) | مدفوع: ${formatCurrency(cw.paidAmount)} | متبقي: ${formatCurrency(cw.remainingAmount)}")
             cw.items.forEach { item ->
                 val pStatus = when (item.paymentStatus()) {
-                    PaymentStatus.PAID -> "مدفوع بالكامل"
+                    PaymentStatus.PAID -> {
+                        val pd = item.paidDate?.let { " (${formatShortArabicDate(it)})" }.orEmpty()
+                        "مدفوع بالكامل$pd"
+                    }
                     PaymentStatus.PARTIAL -> "دفع جزئي (مدفوع ${formatCurrency(item.effectivePaidAmount())}، متبقي ${formatCurrency(item.remainingAmount())})"
-                    PaymentStatus.UNPAID -> "غير مدفوع"
+                    PaymentStatus.UNPAID -> {
+                        val overdue = item.dueDate?.let { if (isOverdueDate(it)) " متأخر!" else "" }.orEmpty()
+                        "غير مدفوع$overdue"
+                    }
                 }
-                sb.appendLine("  * ${item.name}: ${formatCurrency(item.amount)} — [$pStatus]")
+                val dueText = item.dueDate?.let { " | استحقاق: ${formatFullArabicDate(it)}" }.orEmpty()
+                sb.appendLine("  * ${item.name}: ${formatCurrency(item.amount)} — [$pStatus]$dueText")
             }
         }
         return sb.toString()
@@ -520,10 +789,10 @@ class BudgetRepository(
         return kotlin.math.ceil(suggested / 500.0) * 500.0
     }
 
-    // Local JSON Backup & Restore (excludes Gemini API key for safety)
+    // Multi-month JSON Backup & Restore (v2, backward-compatible with v1)
     suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val months = dao.getAllMonths().sortedBy { it.createdAt }
+        val months = dao.getAllMonths().sortedBy { it.yearMonth }
         val monthsArray = JSONArray()
 
         for (month in months) {
@@ -536,6 +805,8 @@ class BudgetRepository(
                         put("type", entry.type)
                         put("amount", entry.amount)
                         put("createdAt", entry.createdAt)
+                        put("isReceived", entry.isReceived)
+                        put("receivedDate", entry.receivedDate ?: JSONObject.NULL)
                     }
                 )
             }
@@ -554,6 +825,8 @@ class BudgetRepository(
                             put("sortOrder", item.sortOrder)
                             put("paidAmount", item.paidAmount)
                             put("isMarkedPaid", item.isMarkedPaid)
+                            put("dueDate", item.dueDate ?: JSONObject.NULL)
+                            put("paidDate", item.paidDate ?: JSONObject.NULL)
                         }
                     )
                 }
@@ -571,12 +844,15 @@ class BudgetRepository(
             monthsArray.put(
                 JSONObject().apply {
                     put("title", month.title)
+                    put("yearMonth", month.yearMonth)
+                    put("year", month.year)
+                    put("month", month.month)
                     put("monthlyIncome", month.monthlyIncome)
-                    if (month.extraIncentives != null) {
-                        put("extraIncentives", month.extraIncentives)
-                    } else {
-                        put("extraIncentives", JSONObject.NULL)
-                    }
+                    put("extraIncentives", month.extraIncentives ?: JSONObject.NULL)
+                    put("salaryReceived", month.salaryReceived)
+                    put("salaryReceivedDate", month.salaryReceivedDate ?: JSONObject.NULL)
+                    put("isClosed", month.isClosed)
+                    put("closedAt", month.closedAt ?: JSONObject.NULL)
                     put("createdAt", month.createdAt)
                     put("incomeEntries", incomeArray)
                     put("categories", categoriesArray)
@@ -591,11 +867,7 @@ class BudgetRepository(
                 JSONObject().apply {
                     put("role", msg.role)
                     put("content", msg.content)
-                    if (msg.actionsSummary != null) {
-                        put("actionsSummary", msg.actionsSummary)
-                    } else {
-                        put("actionsSummary", JSONObject.NULL)
-                    }
+                    put("actionsSummary", msg.actionsSummary ?: JSONObject.NULL)
                     put("isError", msg.isError)
                     put("timestampMs", msg.timestampMs)
                 }
@@ -604,7 +876,7 @@ class BudgetRepository(
 
         val root = JSONObject().apply {
             put("app", "AsserWallet")
-            put("backupVersion", 1)
+            put("backupVersion", 2)
             put("exportedAtMs", System.currentTimeMillis())
             put("months", monthsArray)
             put("chatMessages", chatArray)
@@ -612,7 +884,7 @@ class BudgetRepository(
 
         DiagnosticLogger.log(
             DiagnosticCategory.DB,
-            "Exported JSON backup (${months.size} months)",
+            "Exported JSON backup v2 (${months.size} months)",
             System.currentTimeMillis() - start
         )
         root.toString(2)
@@ -632,6 +904,8 @@ class BudgetRepository(
             throw IllegalArgumentException("ملف النسخة الاحتياطية فارغ (لا توجد دورات شهرية للاستيراد).")
         }
 
+        val baseYm = currentYearMonth()
+        val usedYearMonths = mutableSetOf<String>()
         val parsedMonths = mutableListOf<BackupMonthData>()
         var totalCategories = 0
         var totalItems = 0
@@ -640,13 +914,29 @@ class BudgetRepository(
         for (i in 0 until monthsArray.length()) {
             val mObj = monthsArray.optJSONObject(i)
                 ?: throw IllegalArgumentException("بيانات الشهر رقم ${i + 1} غير صالحة.")
-            val title = mObj.optString("title", "").trim().ifEmpty { "دورة مستوردة ${i + 1}" }
+
+            // Support v2 explicit yearMonth and legacy v1 backups without yearMonth.
+            val rawYm = mObj.optString("yearMonth", "").trim()
+            var resolvedYm = if (rawYm.matches(Regex("\\d{4}-\\d{2}"))) rawYm else shiftYearMonth(baseYm, -i)
+            var guard = 0
+            while (resolvedYm in usedYearMonths && guard < 120) {
+                resolvedYm = shiftYearMonth(resolvedYm, -1)
+                guard++
+            }
+            usedYearMonths.add(resolvedYm)
+            val (y, mNum) = parseYearMonth(resolvedYm)
+
+            val title = mObj.optString("title", "").trim().ifEmpty { monthTitleAr(resolvedYm) }
             val monthlyIncome = max(0.0, mObj.optDouble("monthlyIncome", 0.0).takeIf { it.isFinite() } ?: 0.0)
             val extraIncentives = if (mObj.has("extraIncentives") && !mObj.isNull("extraIncentives")) {
                 mObj.optDouble("extraIncentives").takeIf { it.isFinite() && it >= 0.0 }
             } else {
                 null
             }
+            val salaryReceived = mObj.optBoolean("salaryReceived", false)
+            val salaryReceivedDate = mObj.optNullableLong("salaryReceivedDate")
+            val isClosed = mObj.optBoolean("isClosed", false)
+            val closedAt = mObj.optNullableLong("closedAt")
             val createdAt = mObj.optLong("createdAt", System.currentTimeMillis() + i)
 
             val incomeList = mutableListOf<BackupIncomeEntryData>()
@@ -658,7 +948,11 @@ class BudgetRepository(
                     val eType = eObj.optString("type", "").trim().ifEmpty { "دخل متنوع" }
                     val eAmount = max(0.0, eObj.optDouble("amount", 0.0).takeIf { it.isFinite() } ?: 0.0)
                     val eCreated = eObj.optLong("createdAt", createdAt + j)
-                    incomeList.add(BackupIncomeEntryData(eName, eType, eAmount, eCreated))
+                    val eReceived = eObj.optBoolean("isReceived", false)
+                    val eReceivedDate = eObj.optNullableLong("receivedDate")
+                    incomeList.add(
+                        BackupIncomeEntryData(eName, eType, eAmount, eCreated, eReceived, eReceivedDate)
+                    )
                     totalIncome++
                 }
             }
@@ -686,6 +980,8 @@ class BudgetRepository(
                             val rawPaid = max(0.0, itObj.optDouble("paidAmount", 0.0).takeIf { it.isFinite() } ?: 0.0)
                             val itMarkedPaid = itObj.optBoolean("isMarkedPaid", false)
                             val itPaid = if (itMarkedPaid) itAmount else rawPaid.coerceIn(0.0, itAmount)
+                            val dueDate = itObj.optNullableLong("dueDate")
+                            val paidDate = itObj.optNullableLong("paidDate")
                             itemsList.add(
                                 BackupSubItemData(
                                     name = itName,
@@ -693,7 +989,9 @@ class BudgetRepository(
                                     maxSlider = itMax,
                                     sortOrder = itOrder,
                                     paidAmount = itPaid,
-                                    isMarkedPaid = itMarkedPaid
+                                    isMarkedPaid = itMarkedPaid,
+                                    dueDate = dueDate,
+                                    paidDate = paidDate
                                 )
                             )
                             totalItems++
@@ -711,6 +1009,13 @@ class BudgetRepository(
                     monthlyIncome = monthlyIncome,
                     extraIncentives = extraIncentives,
                     createdAt = createdAt,
+                    yearMonth = resolvedYm,
+                    year = y,
+                    month = mNum,
+                    salaryReceived = salaryReceived,
+                    salaryReceivedDate = salaryReceivedDate,
+                    isClosed = isClosed,
+                    closedAt = closedAt,
                     incomeEntries = incomeList,
                     categories = catList
                 )
@@ -736,7 +1041,7 @@ class BudgetRepository(
         }
 
         val activeMonthId = dao.replaceAllBudgetData(parsedMonths, parsedChats)
-        val safeActiveId = if (activeMonthId > 0L) activeMonthId else ensureSeeded()
+        val activeMonth = dao.getMonthById(activeMonthId) ?: ensureSeeded()
 
         DiagnosticLogger.log(
             DiagnosticCategory.DB,
@@ -745,12 +1050,18 @@ class BudgetRepository(
         )
 
         BackupImportStats(
-            activeMonthId = safeActiveId,
+            activeMonthId = activeMonth.id,
+            activeYearMonth = activeMonth.yearMonth,
             monthsCount = parsedMonths.size,
             categoriesCount = totalCategories,
             itemsCount = totalItems,
             incomeEntriesCount = totalIncome,
             chatMessagesCount = parsedChats.size
         )
+    }
+
+    private fun JSONObject.optNullableLong(key: String): Long? {
+        if (!has(key) || isNull(key)) return null
+        return optLong(key).takeIf { it > 0L }
     }
 }

@@ -5,13 +5,23 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "months")
+@Entity(
+    tableName = "months",
+    indices = [Index(value = ["yearMonth"], unique = true)]
+)
 data class MonthEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val title: String,
     val monthlyIncome: Double,
     val extraIncentives: Double? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val yearMonth: String = "",
+    val year: Int = 2026,
+    val month: Int = 12,
+    val salaryReceived: Boolean = false,
+    val salaryReceivedDate: Long? = null,
+    val isClosed: Boolean = false,
+    val closedAt: Long? = null
 )
 
 @Entity(
@@ -24,7 +34,7 @@ data class MonthEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("monthId")]
+    indices = [Index("monthId"), Index("yearMonth")]
 )
 data class IncomeEntryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -32,7 +42,10 @@ data class IncomeEntryEntity(
     val name: String,
     val type: String,
     val amount: Double,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val yearMonth: String = "",
+    val isReceived: Boolean = false,
+    val receivedDate: Long? = null
 )
 
 @Entity(
@@ -45,7 +58,7 @@ data class IncomeEntryEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("monthId")]
+    indices = [Index("monthId"), Index("yearMonth")]
 )
 data class CategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -53,7 +66,8 @@ data class CategoryEntity(
     val name: String,
     val colorHex: String,
     val sortOrder: Int = 0,
-    val isExpanded: Boolean = true
+    val isExpanded: Boolean = true,
+    val yearMonth: String = ""
 )
 
 @Entity(
@@ -66,7 +80,7 @@ data class CategoryEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("categoryId")]
+    indices = [Index("categoryId"), Index("yearMonth")]
 )
 data class SubItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -76,7 +90,10 @@ data class SubItemEntity(
     val maxSlider: Double,
     val sortOrder: Int = 0,
     val paidAmount: Double = 0.0,
-    val isMarkedPaid: Boolean = false
+    val isMarkedPaid: Boolean = false,
+    val yearMonth: String = "",
+    val dueDate: Long? = null,
+    val paidDate: Long? = null
 )
 
 @Entity(tableName = "chat_messages")

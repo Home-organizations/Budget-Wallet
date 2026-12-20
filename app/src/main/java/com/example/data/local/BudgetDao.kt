@@ -14,7 +14,9 @@ data class BackupSubItemData(
     val maxSlider: Double,
     val sortOrder: Int,
     val paidAmount: Double,
-    val isMarkedPaid: Boolean
+    val isMarkedPaid: Boolean,
+    val dueDate: Long? = null,
+    val paidDate: Long? = null
 )
 
 data class BackupCategoryData(
@@ -29,7 +31,9 @@ data class BackupIncomeEntryData(
     val name: String,
     val type: String,
     val amount: Double,
-    val createdAt: Long
+    val createdAt: Long,
+    val isReceived: Boolean = false,
+    val receivedDate: Long? = null
 )
 
 data class BackupMonthData(
@@ -37,6 +41,13 @@ data class BackupMonthData(
     val monthlyIncome: Double,
     val extraIncentives: Double?,
     val createdAt: Long,
+    val yearMonth: String,
+    val year: Int,
+    val month: Int,
+    val salaryReceived: Boolean = false,
+    val salaryReceivedDate: Long? = null,
+    val isClosed: Boolean = false,
+    val closedAt: Long? = null,
     val incomeEntries: List<BackupIncomeEntryData>,
     val categories: List<BackupCategoryData>
 )
@@ -53,14 +64,20 @@ data class BackupChatMessageData(
 interface BudgetDao {
 
     // Months
-    @Query("SELECT * FROM months ORDER BY createdAt DESC, id DESC")
+    @Query("SELECT * FROM months ORDER BY yearMonth DESC, id DESC")
     fun observeMonths(): Flow<List<MonthEntity>>
 
-    @Query("SELECT * FROM months ORDER BY createdAt DESC, id DESC")
+    @Query("SELECT * FROM months ORDER BY yearMonth DESC, id DESC")
     suspend fun getAllMonths(): List<MonthEntity>
 
     @Query("SELECT * FROM months WHERE id = :monthId LIMIT 1")
     fun observeMonth(monthId: Long): Flow<MonthEntity?>
+
+    @Query("SELECT * FROM months WHERE yearMonth = :yearMonth LIMIT 1")
+    fun observeMonthByYearMonth(yearMonth: String): Flow<MonthEntity?>
+
+    @Query("SELECT * FROM months WHERE yearMonth = :yearMonth LIMIT 1")
+    suspend fun getMonthByYearMonth(yearMonth: String): MonthEntity?
 
     @Query("SELECT * FROM months WHERE id = :monthId LIMIT 1")
     suspend fun getMonthById(monthId: Long): MonthEntity?
@@ -68,7 +85,7 @@ interface BudgetDao {
     @Query("SELECT COUNT(*) FROM months")
     suspend fun getMonthCount(): Int
 
-    @Query("SELECT * FROM months ORDER BY createdAt DESC, id DESC LIMIT 1")
+    @Query("SELECT * FROM months ORDER BY yearMonth DESC, createdAt DESC, id DESC LIMIT 1")
     suspend fun getLatestMonth(): MonthEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -79,6 +96,12 @@ interface BudgetDao {
 
     @Query("UPDATE months SET monthlyIncome = :amount WHERE id = :monthId")
     suspend fun updateMonthlyIncome(monthId: Long, amount: Double)
+
+    @Query("UPDATE months SET salaryReceived = :received, salaryReceivedDate = :receivedDate WHERE id = :monthId")
+    suspend fun updateSalaryReceipt(monthId: Long, received: Boolean, receivedDate: Long?)
+
+    @Query("UPDATE months SET isClosed = :closed, closedAt = :closedAt WHERE id = :monthId")
+    suspend fun updateMonthClosedState(monthId: Long, closed: Boolean, closedAt: Long?)
 
     @Query("UPDATE months SET extraIncentives = :amount WHERE id = :monthId")
     suspend fun updateExtraIncentives(monthId: Long, amount: Double?)
@@ -102,6 +125,19 @@ interface BudgetDao {
     @Query("UPDATE income_entries SET name = :name, type = :type, amount = :amount WHERE id = :entryId")
     suspend fun updateIncomeEntry(entryId: Long, name: String, type: String, amount: Double)
 
+    @Query("UPDATE income_entries SET name = :name, type = :type, amount = :amount, isReceived = :isReceived, receivedDate = :receivedDate WHERE id = :entryId")
+    suspend fun updateIncomeEntryFull(
+        entryId: Long,
+        name: String,
+        type: String,
+        amount: Double,
+        isReceived: Boolean,
+        receivedDate: Long?
+    )
+
+    @Query("UPDATE income_entries SET isReceived = :isReceived, receivedDate = :receivedDate WHERE id = :entryId")
+    suspend fun updateIncomeEntryReceipt(entryId: Long, isReceived: Boolean, receivedDate: Long?)
+
     @Query("DELETE FROM income_entries WHERE id = :entryId")
     suspend fun deleteIncomeEntryById(entryId: Long)
 
@@ -111,6 +147,9 @@ interface BudgetDao {
     // Categories
     @Query("SELECT * FROM categories WHERE monthId = :monthId ORDER BY sortOrder ASC, id ASC")
     fun observeCategoriesForMonth(monthId: Long): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories WHERE id = :categoryId LIMIT 1")
+    suspend fun getCategoryById(categoryId: Long): CategoryEntity?
 
     @Query("SELECT * FROM categories WHERE monthId = :monthId ORDER BY sortOrder ASC, id ASC")
     suspend fun getCategoriesForMonth(monthId: Long): List<CategoryEntity>
@@ -166,11 +205,26 @@ interface BudgetDao {
     @Query("UPDATE sub_items SET amount = :amount, maxSlider = :maxSlider, paidAmount = :paidAmount WHERE id = :itemId")
     suspend fun updateSubItemAmountAndPaid(itemId: Long, amount: Double, maxSlider: Double, paidAmount: Double)
 
-    @Query("UPDATE sub_items SET name = :name, amount = :amount, maxSlider = :maxSlider, paidAmount = :paidAmount WHERE id = :itemId")
-    suspend fun updateSubItemDetailsAndPaid(itemId: Long, name: String, amount: Double, maxSlider: Double, paidAmount: Double)
+    @Query("UPDATE sub_items SET name = :name, amount = :amount, maxSlider = :maxSlider, paidAmount = :paidAmount, dueDate = :dueDate WHERE id = :itemId")
+    suspend fun updateSubItemDetailsAndPaid(
+        itemId: Long,
+        name: String,
+        amount: Double,
+        maxSlider: Double,
+        paidAmount: Double,
+        dueDate: Long?
+    )
 
-    @Query("UPDATE sub_items SET paidAmount = :paidAmount, isMarkedPaid = :isMarkedPaid WHERE id = :itemId")
-    suspend fun updateSubItemPayment(itemId: Long, paidAmount: Double, isMarkedPaid: Boolean)
+    @Query("UPDATE sub_items SET paidAmount = :paidAmount, isMarkedPaid = :isMarkedPaid, paidDate = :paidDate WHERE id = :itemId")
+    suspend fun updateSubItemPayment(
+        itemId: Long,
+        paidAmount: Double,
+        isMarkedPaid: Boolean,
+        paidDate: Long?
+    )
+
+    @Query("UPDATE sub_items SET dueDate = :dueDate WHERE id = :itemId")
+    suspend fun updateSubItemDueDate(itemId: Long, dueDate: Long?)
 
     @Query("DELETE FROM sub_items WHERE id = :itemId")
     suspend fun deleteSubItemById(itemId: Long)
@@ -203,7 +257,7 @@ interface BudgetDao {
         clearChatMessages()
 
         var latestMonthId = -1L
-        var latestCreatedAt = Long.MIN_VALUE
+        var latestYearMonth = ""
 
         for (month in months) {
             val monthId = insertMonth(
@@ -211,11 +265,18 @@ interface BudgetDao {
                     title = month.title,
                     monthlyIncome = month.monthlyIncome,
                     extraIncentives = month.extraIncentives,
-                    createdAt = month.createdAt
+                    createdAt = month.createdAt,
+                    yearMonth = month.yearMonth,
+                    year = month.year,
+                    month = month.month,
+                    salaryReceived = month.salaryReceived,
+                    salaryReceivedDate = month.salaryReceivedDate,
+                    isClosed = month.isClosed,
+                    closedAt = month.closedAt
                 )
             )
-            if (month.createdAt >= latestCreatedAt) {
-                latestCreatedAt = month.createdAt
+            if (month.yearMonth >= latestYearMonth) {
+                latestYearMonth = month.yearMonth
                 latestMonthId = monthId
             }
 
@@ -226,7 +287,10 @@ interface BudgetDao {
                         name = entry.name,
                         type = entry.type,
                         amount = entry.amount,
-                        createdAt = entry.createdAt
+                        createdAt = entry.createdAt,
+                        yearMonth = month.yearMonth,
+                        isReceived = entry.isReceived,
+                        receivedDate = entry.receivedDate
                     )
                 )
             }
@@ -238,7 +302,8 @@ interface BudgetDao {
                         name = cat.name,
                         colorHex = cat.colorHex,
                         sortOrder = cat.sortOrder,
-                        isExpanded = cat.isExpanded
+                        isExpanded = cat.isExpanded,
+                        yearMonth = month.yearMonth
                     )
                 )
                 for (item in cat.items) {
@@ -250,7 +315,10 @@ interface BudgetDao {
                             maxSlider = item.maxSlider,
                             sortOrder = item.sortOrder,
                             paidAmount = item.paidAmount,
-                            isMarkedPaid = item.isMarkedPaid
+                            isMarkedPaid = item.isMarkedPaid,
+                            yearMonth = month.yearMonth,
+                            dueDate = item.dueDate,
+                            paidDate = item.paidDate
                         )
                     )
                 }
