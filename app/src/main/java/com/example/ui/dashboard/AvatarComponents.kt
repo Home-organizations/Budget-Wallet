@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,19 +22,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import com.example.data.local.AvatarStorage
+import com.example.diagnostics.DiagnosticCategory
+import com.example.diagnostics.DiagnosticLogger
 import com.example.ui.theme.AsserTheme
-import java.io.File
 
 /**
  * Returns a click lambda that launches Android's Photo Picker (PickVisualMedia) with zero
  * storage permissions required on Android 13+, falling back to GetContent for images if needed.
+ * Logs launch contract, selection, or cancellation cleanly.
  */
 @Composable
 fun rememberAvatarPickerLauncher(
@@ -42,24 +44,53 @@ fun rememberAvatarPickerLauncher(
     val getContentFallback = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        if (uri != null) onImagePicked(uri)
+        if (uri != null) {
+            DiagnosticLogger.log(DiagnosticCategory.AVATAR, "GetContent returned uri scheme=${uri.scheme}")
+            onImagePicked(uri)
+        } else {
+            DiagnosticLogger.log(DiagnosticCategory.AVATAR, "Picker canceled (GetContent returned null)")
+        }
     }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        if (uri != null) onImagePicked(uri)
+        if (uri != null) {
+            DiagnosticLogger.log(DiagnosticCategory.AVATAR, "PickVisualMedia returned uri scheme=${uri.scheme}")
+            onImagePicked(uri)
+        } else {
+            DiagnosticLogger.log(DiagnosticCategory.AVATAR, "Picker canceled (PickVisualMedia returned null)")
+        }
     }
 
     return {
         try {
+            DiagnosticLogger.log(DiagnosticCategory.AVATAR, "Launching picker: PickVisualMedia(ImageOnly)")
             photoPicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
             )
-        } catch (_: ActivityNotFoundException) {
-            getContentFallback.launch("image/*")
-        } catch (_: Throwable) {
-            getContentFallback.launch("image/*")
+        } catch (e: ActivityNotFoundException) {
+            DiagnosticLogger.log(
+                DiagnosticCategory.AVATAR,
+                "PickVisualMedia unavailable (${e.javaClass.simpleName}); falling back to GetContent"
+            )
+            runCatching { getContentFallback.launch("image/*") }.onFailure { err ->
+                DiagnosticLogger.log(
+                    DiagnosticCategory.ERROR,
+                    "[AVATAR] GetContent fallback failed: ${err.javaClass.simpleName}: ${err.message}"
+                )
+            }
+        } catch (e: Throwable) {
+            DiagnosticLogger.log(
+                DiagnosticCategory.AVATAR,
+                "PickVisualMedia error (${e.javaClass.simpleName}: ${e.message}); falling back to GetContent"
+            )
+            runCatching { getContentFallback.launch("image/*") }.onFailure { err ->
+                DiagnosticLogger.log(
+                    DiagnosticCategory.ERROR,
+                    "[AVATAR] GetContent fallback failed: ${err.javaClass.simpleName}: ${err.message}"
+                )
+            }
         }
     }
 }
@@ -75,22 +106,10 @@ fun ProfileAvatarCircle(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val hasValidFile = remember(avatarPath, avatarUpdatedAt) {
-        avatarPath.isNotBlank() && File(avatarPath).let { it.exists() && it.length() > 0L }
-    }
-    val imageRequest = remember(avatarPath, avatarUpdatedAt, hasValidFile) {
-        if (hasValidFile) {
-            val cacheKey = "${avatarPath}_$avatarUpdatedAt"
-            ImageRequest.Builder(context)
-                .data(File(avatarPath))
-                .memoryCacheKey(cacheKey)
-                .diskCacheKey(cacheKey)
-                .crossfade(true)
-                .build()
-        } else {
-            null
-        }
+    // Load the small 512x512 local JPEG directly keyed by avatarUpdatedAt so updates ALWAYS
+    // refresh immediately in both Header and Settings with zero stale Coil cache.
+    val localImageBitmap = remember(avatarPath, avatarUpdatedAt) {
+        AvatarStorage.loadAvatarBitmap(avatarPath)?.asImageBitmap()
     }
 
     val clickableModifier = if (onClick != null) {
@@ -102,9 +121,9 @@ fun ProfileAvatarCircle(
     }
 
     Box(modifier = clickableModifier) {
-        if (imageRequest != null) {
-            AsyncImage(
-                model = imageRequest,
+        if (localImageBitmap != null) {
+            Image(
+                bitmap = localImageBitmap,
                 contentDescription = "الصورة الشخصية",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

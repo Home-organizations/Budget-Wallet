@@ -138,6 +138,10 @@ $userMessage
         """.trimIndent()
 
         val requestPayload = buildRequestBody(fullPrompt)
+        DiagnosticLogger.log(
+            DiagnosticCategory.AI,
+            "Request started: model=$primaryModel promptChars=${fullPrompt.length} history=${recentHistory.size}"
+        )
 
         val rawJson = try {
             callGeminiRest(cleanKey, primaryModel, requestPayload)
@@ -148,12 +152,16 @@ $userMessage
             if (!shouldFallback) {
                 DiagnosticLogger.log(
                     DiagnosticCategory.ERROR,
-                    "AI call failed ($primaryModel): ${e.localizedMessage}",
+                    "[AI] Call failed ($primaryModel): ${e.javaClass.simpleName}: ${e.localizedMessage}",
                     System.currentTimeMillis() - startMs
                 )
                 throw IllegalStateException(formatUserErrorMessage(e, primaryModel), e)
             }
             Log.w(TAG, "Primary model $primaryModel failed transiently; falling back to $FALLBACK_GEMINI_MODEL", e)
+            DiagnosticLogger.log(
+                DiagnosticCategory.AI,
+                "Retrying with fallback model=$FALLBACK_GEMINI_MODEL after ${e.javaClass.simpleName}"
+            )
             modelUsed = FALLBACK_GEMINI_MODEL
             try {
                 callGeminiRest(cleanKey, FALLBACK_GEMINI_MODEL, requestPayload)
@@ -162,7 +170,7 @@ $userMessage
             } catch (fallbackErr: Exception) {
                 DiagnosticLogger.log(
                     DiagnosticCategory.ERROR,
-                    "AI fallback failed ($FALLBACK_GEMINI_MODEL): ${fallbackErr.localizedMessage}",
+                    "[AI] Fallback failed ($FALLBACK_GEMINI_MODEL): ${fallbackErr.javaClass.simpleName}: ${fallbackErr.localizedMessage}",
                     System.currentTimeMillis() - startMs
                 )
                 throw IllegalStateException(formatUserErrorMessage(fallbackErr, FALLBACK_GEMINI_MODEL), fallbackErr)
@@ -170,17 +178,17 @@ $userMessage
         }
 
         val latency = System.currentTimeMillis() - startMs
-        DiagnosticLogger.log(
-            DiagnosticCategory.AI,
-            "Gemini REST response via $modelUsed (${rawJson.length} chars)",
-            latency
-        )
-
         if (rawJson.isBlank()) {
+            DiagnosticLogger.log(DiagnosticCategory.ERROR, "[AI] Empty response via $modelUsed", latency)
             throw IllegalStateException("عاد المساعد برد فارغ. حاول مرة أخرى.")
         }
 
         val parsed = parseAiResponse(rawJson)
+        DiagnosticLogger.log(
+            DiagnosticCategory.AI,
+            "Response OK via $modelUsed (${rawJson.length} chars, actions=${parsed.actions.size})",
+            latency
+        )
         return parsed.copy(modelUsed = modelUsed, latencyMs = latency)
     }
 

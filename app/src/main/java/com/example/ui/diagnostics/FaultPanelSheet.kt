@@ -449,7 +449,7 @@ fun FaultPanelSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "السجل المباشر (${diag.recentEntries.size})",
+                            text = "السجل المباشر (${diag.recentEntries.size}/250)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -460,18 +460,27 @@ fun FaultPanelSheet(
                 }
 
                 item(key = "live_diag_stats") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        MiniMetric("الذاكرة", "${diag.usedHeapMb}/${diag.maxHeapMb}MB", Modifier.weight(1f))
-                        MiniMetric("DB متوسط", "${diag.avgDbLatencyMs}ms", Modifier.weight(1f))
-                        MiniMetric("Gemini", diag.lastAiLatencyMs?.let { "${it}ms" } ?: "—", Modifier.weight(1f))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MiniMetric("النقرات", "${diag.totalClicks}", Modifier.weight(1f))
+                            MiniMetric("DB", "${diag.totalDbOps} (${diag.avgDbLatencyMs}ms)", Modifier.weight(1f))
+                            MiniMetric("AI", "${diag.totalAiCalls} (${diag.lastAiLatencyMs?.let { "${it}ms" } ?: "—"})", Modifier.weight(1f))
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MiniMetric("الذاكرة", "${diag.usedHeapMb}/${diag.maxHeapMb}MB", Modifier.weight(1f))
+                            MiniMetric("إطارات بطيئة", "${diag.jankFrameCount}", Modifier.weight(1f))
+                        }
                     }
                 }
 
                 items(
-                    items = diag.recentEntries.take(25),
+                    items = diag.recentEntries.take(60),
                     key = { "diag_${it.id}" }
                 ) { entry ->
                     Surface(

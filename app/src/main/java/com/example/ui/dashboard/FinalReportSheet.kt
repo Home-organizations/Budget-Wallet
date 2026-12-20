@@ -73,6 +73,8 @@ import com.example.data.local.recurrence
 import com.example.data.local.remainingAmount
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
+import com.example.diagnostics.DiagnosticCategory
+import com.example.diagnostics.DiagnosticLogger
 import com.example.util.formatCurrency
 import com.example.util.formatFullArabicDate
 import com.example.util.formatPercent
@@ -212,6 +214,7 @@ fun FinalReportSheet(
                                     val text = buildShareableReportText(summary, filteredCategories, selectedFilter.labelAr)
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                     cm?.setPrimaryClip(ClipData.newPlainText("AsserWallet Final Report", text))
+                                    DiagnosticLogger.log(DiagnosticCategory.REPORT, "Copied report text (filter=${selectedFilter.name}, chars=${text.length})")
                                     notice = "تم نسخ التقرير النهائي."
                                 },
                                 modifier = Modifier
@@ -231,6 +234,7 @@ fun FinalReportSheet(
                             OutlinedButton(
                                 onClick = {
                                     val text = buildShareableReportText(summary, filteredCategories, selectedFilter.labelAr)
+                                    DiagnosticLogger.log(DiagnosticCategory.REPORT, "Sharing report text (filter=${selectedFilter.name}, chars=${text.length})")
                                     val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_SUBJECT, "التقرير النهائي - ${summary.month.title}")
@@ -263,6 +267,7 @@ fun FinalReportSheet(
                                 isRenderingImage = true
                                 notice = null
                                 scope.launch {
+                                    val renderStart = System.currentTimeMillis()
                                     val res = runCatching {
                                         ReportImageRenderer.renderFullReportBitmap(
                                             summary = summary,
@@ -271,11 +276,22 @@ fun FinalReportSheet(
                                             userAvatarPath = userAvatarPath
                                         )
                                     }
+                                    val renderMs = System.currentTimeMillis() - renderStart
                                     isRenderingImage = false
                                     res.onSuccess { bmp ->
+                                        DiagnosticLogger.log(
+                                            DiagnosticCategory.REPORT,
+                                            "Rendered long PNG: ${bmp.width}x${bmp.height} (filter=${selectedFilter.name})",
+                                            renderMs
+                                        )
                                         previewBitmap?.let { old -> if (!old.isRecycled) old.recycle() }
                                         previewBitmap = bmp
                                     }.onFailure { err ->
+                                        DiagnosticLogger.log(
+                                            DiagnosticCategory.ERROR,
+                                            "[REPORT] PNG render failed: ${err.javaClass.simpleName}: ${err.message}",
+                                            renderMs
+                                        )
                                         notice = "تعذر إنشاء صورة التقرير: ${err.localizedMessage ?: "خطأ"}"
                                     }
                                 }
@@ -507,7 +523,10 @@ fun FinalReportSheet(
                         ReportFilter.entries.forEach { filter ->
                             FilterChip(
                                 selected = selectedFilter == filter,
-                                onClick = { selectedFilter = filter },
+                                onClick = {
+                                    DiagnosticLogger.log(DiagnosticCategory.OPTION, "Report filter -> ${filter.name}")
+                                    selectedFilter = filter
+                                },
                                 label = { Text("${filter.labelAr} (${counts[filter] ?: 0})") }
                             )
                         }

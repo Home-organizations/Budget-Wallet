@@ -161,8 +161,10 @@ fun SettingsScreen(
                     }
                 }
                 if (writeOk.isSuccess) {
+                    DiagnosticLogger.log(DiagnosticCategory.DB, "Exported JSON backup (${jsonText.length} chars)")
                     onNotifyMessage("تم تصدير النسخة الاحتياطية (JSON) بنجاح")
                 } else {
+                    DiagnosticLogger.log(DiagnosticCategory.ERROR, "[DB] Backup export write failed: ${writeOk.exceptionOrNull()?.localizedMessage}")
                     onNotifyMessage("فشل حفظ ملف النسخة الاحتياطية: ${writeOk.exceptionOrNull()?.localizedMessage ?: "خطأ"}")
                 }
             }.onFailure { err ->
@@ -269,7 +271,10 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
-                            onClick = launchAvatarPicker,
+                            onClick = {
+                                DiagnosticLogger.log(DiagnosticCategory.CLICK, "Settings -> pick/change avatar")
+                                launchAvatarPicker()
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp)
@@ -286,7 +291,10 @@ fun SettingsScreen(
                         }
                         if (hasCustomAvatar) {
                             OutlinedButton(
-                                onClick = onRemoveAvatar,
+                                onClick = {
+                                    DiagnosticLogger.log(DiagnosticCategory.CLICK, "Settings -> remove avatar")
+                                    onRemoveAvatar()
+                                },
                                 modifier = Modifier
                                     .height(46.dp)
                                     .testTag("remove_avatar_settings_button"),
@@ -457,7 +465,10 @@ fun SettingsScreen(
                         SUGGESTED_GEMINI_MODELS.forEach { suggested ->
                             FilterChip(
                                 selected = modelInput.trim() == suggested,
-                                onClick = { modelInput = suggested },
+                                onClick = {
+                                    DiagnosticLogger.log(DiagnosticCategory.OPTION, "Gemini model chip -> $suggested")
+                                    modelInput = suggested
+                                },
                                 label = {
                                     Text(
                                         text = suggested,

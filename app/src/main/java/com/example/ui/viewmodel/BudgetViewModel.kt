@@ -166,7 +166,7 @@ class BudgetViewModel(
     }
 
     fun toggleDarkTheme(isDark: Boolean) {
-        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Switched theme dark=$isDark")
+        DiagnosticLogger.log(DiagnosticCategory.OPTION, "Theme dark=$isDark")
         viewModelScope.launch {
             preferences.setDarkTheme(isDark)
         }
@@ -209,6 +209,10 @@ class BudgetViewModel(
         if (cleanedKey.isNotEmpty() && _chatSendState.value is ChatSendState.MissingApiKey) {
             _chatSendState.value = ChatSendState.Idle
         }
+        DiagnosticLogger.log(
+            DiagnosticCategory.OPTION,
+            "Saved Gemini settings: model=$cleanedModel keySet=${cleanedKey.isNotEmpty()} keyLen=${cleanedKey.length}"
+        )
         viewModelScope.launch {
             preferences.setGeminiModel(cleanedModel)
             _snackbarMessage.value = if (cleanedKey.isNotEmpty()) {
@@ -222,6 +226,7 @@ class BudgetViewModel(
     fun clearGeminiApiKey() {
         secureKeyStore?.clearGeminiApiKey()
         _geminiApiKey.value = ""
+        DiagnosticLogger.log(DiagnosticCategory.OPTION, "Cleared Gemini API key")
         _snackbarMessage.value = "تم حذف مفتاح Gemini API من الجهاز"
     }
 
@@ -261,12 +266,14 @@ class BudgetViewModel(
 
     fun selectYear(year: Int) {
         val safeYear = year.coerceIn(2020, 2100)
+        DiagnosticLogger.log(DiagnosticCategory.NAV, "Year switched -> $safeYear")
         _selectedYear.value = safeYear
         val (_, curMonth) = parseYearMonth(_selectedYearMonth.value)
         selectYearMonth(formatYearMonth(safeYear, curMonth))
     }
 
     fun selectYearMonth(yearMonth: String) {
+        DiagnosticLogger.log(DiagnosticCategory.NAV, "Month tab -> $yearMonth")
         val (y, _) = parseYearMonth(yearMonth)
         _selectedYear.value = y
         _selectedYearMonth.value = yearMonth
@@ -404,6 +411,7 @@ class BudgetViewModel(
 
     fun setSalaryReceipt(received: Boolean, receivedDate: Long? = null) {
         val monthId = _activeMonthId.value ?: return
+        DiagnosticLogger.log(DiagnosticCategory.OPTION, "Salary received=$received date=${receivedDate ?: "none"}")
         viewModelScope.launch {
             repository.setSalaryReceipt(monthId, received, receivedDate)
         }
@@ -472,6 +480,7 @@ class BudgetViewModel(
     }
 
     fun updateSubItemAmount(itemId: Long, amount: Double, currentMax: Double) {
+        DiagnosticLogger.log(DiagnosticCategory.OPTION, "Item #$itemId amount=$amount")
         viewModelScope.launch {
             repository.updateSubItemAmount(itemId, amount, currentMax)
         }
@@ -486,6 +495,10 @@ class BudgetViewModel(
         recurrenceMonths: Int? = null
     ) {
         if (name.isBlank()) return
+        DiagnosticLogger.log(
+            DiagnosticCategory.OPTION,
+            "Updated item #$itemId rec=${recurrenceMonths ?: "unchanged"} due=${dueDate ?: "none"}"
+        )
         viewModelScope.launch {
             repository.updateSubItemDetails(itemId, name, amount, maxSlider, dueDate, recurrenceMonths)
             _snackbarMessage.value = "تم تحديث «${name.trim()}»"
@@ -493,6 +506,7 @@ class BudgetViewModel(
     }
 
     fun updateSubItemDueDate(itemId: Long, dueDate: Long?) {
+        DiagnosticLogger.log(DiagnosticCategory.OPTION, "Item #$itemId dueDate=${dueDate ?: "cleared"}")
         viewModelScope.launch {
             repository.updateSubItemDueDate(itemId, dueDate)
         }
@@ -529,6 +543,7 @@ class BudgetViewModel(
     }
 
     fun setIncomeEntryReceipt(entryId: Long, isReceived: Boolean, receivedDate: Long? = null) {
+        DiagnosticLogger.log(DiagnosticCategory.OPTION, "Income #$entryId received=$isReceived date=${receivedDate ?: "none"}")
         viewModelScope.launch {
             repository.setIncomeEntryReceipt(entryId, isReceived, receivedDate)
         }

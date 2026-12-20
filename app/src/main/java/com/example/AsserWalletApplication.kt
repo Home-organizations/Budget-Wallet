@@ -8,6 +8,7 @@ import com.example.diagnostics.DiagnosticLogger
 class AsserWalletApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        DiagnosticLogger.init(this)
         CrashReportManager.install(this)
         DiagnosticLogger.log(
             DiagnosticCategory.NAV,

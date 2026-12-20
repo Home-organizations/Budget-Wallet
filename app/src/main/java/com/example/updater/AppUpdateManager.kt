@@ -56,7 +56,7 @@ object AppUpdateManager {
 
     suspend fun checkForUpdates() {
         _state.value = UpdateState.Checking
-        DiagnosticLogger.log(DiagnosticCategory.NAV, "Checking GitHub releases for updates")
+        DiagnosticLogger.log(DiagnosticCategory.UPDATE, "Checking GitHub releases for updates")
 
         withContext(Dispatchers.IO) {
             var connection: HttpURLConnection? = null
@@ -123,10 +123,10 @@ object AppUpdateManager {
                         apkDownloadUrl = chosenUrl,
                         apkSizeBytes = chosenSize
                     )
-                    DiagnosticLogger.log(DiagnosticCategory.NAV, "Update available: $tagName (current v$currentVersion)")
+                    DiagnosticLogger.log(DiagnosticCategory.UPDATE, "Update available: $tagName (current v$currentVersion)")
                     _state.value = UpdateState.Available(info)
                 } else {
-                    DiagnosticLogger.log(DiagnosticCategory.NAV, "App is up to date (v$currentVersion / latest $tagName)")
+                    DiagnosticLogger.log(DiagnosticCategory.UPDATE, "App is up to date (v$currentVersion / latest $tagName)")
                     _state.value = UpdateState.UpToDate(currentVersion)
                 }
             } catch (e: Exception) {
@@ -188,7 +188,7 @@ object AppUpdateManager {
                 }
 
                 DiagnosticLogger.log(
-                    DiagnosticCategory.NAV,
+                    DiagnosticCategory.UPDATE,
                     "Downloaded update ${release.tagName} (${targetFile.length() / 1024} KB)"
                 )
                 targetFile
@@ -209,6 +209,7 @@ object AppUpdateManager {
             !context.packageManager.canRequestPackageInstalls()
         ) {
             _state.value = UpdateState.PermissionRequired(release, apkFile)
+            DiagnosticLogger.log(DiagnosticCategory.UPDATE, "Install permission required for ${release.tagName}")
             try {
                 val intent = Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -233,6 +234,7 @@ object AppUpdateManager {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             _state.value = UpdateState.ReadyToInstall(release, apkFile)
+            DiagnosticLogger.log(DiagnosticCategory.UPDATE, "Launched APK installer for ${release.tagName}")
             context.startActivity(installIntent)
         } catch (e: Exception) {
             DiagnosticLogger.log(DiagnosticCategory.ERROR, "Failed to launch APK installer: ${e.message}")

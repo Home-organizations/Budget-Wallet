@@ -173,7 +173,7 @@ object CrashReportManager {
         sb.appendLine("Signing SHA-256: ${identity.sha256Fingerprint}")
         sb.appendLine("Mode: Standalone (Local Room + Direct Gemini REST API)")
         sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
-        sb.appendLine("Memory: ${diag.usedHeapMb}/${diag.maxHeapMb} MB | DB ops=${diag.totalDbOps} (avg ${diag.avgDbLatencyMs}ms) | AI calls=${diag.totalAiCalls} (last ${diag.lastAiLatencyMs ?: "-"}ms) | Clicks=${diag.totalClicks} | Jank=${diag.jankFrameCount}")
+        sb.appendLine("Memory: ${diag.usedHeapMb}/${diag.maxHeapMb} MB | Clicks=${diag.totalClicks} | DB ops=${diag.totalDbOps} (avg ${diag.avgDbLatencyMs}ms) | AI calls=${diag.totalAiCalls} (last ${diag.lastAiLatencyMs ?: "-"}ms) | Jank=${diag.jankFrameCount}")
         if (userNote.isNotBlank()) {
             sb.appendLine()
             sb.appendLine("--- User Note ---")
@@ -196,11 +196,11 @@ object CrashReportManager {
             }
         }
         sb.appendLine("--- Recent Diagnostic Logs (${diag.recentEntries.size}) ---")
-        diag.recentEntries.take(30).forEach { entry ->
+        diag.recentEntries.forEach { entry ->
             val dur = entry.durationMs?.let { " (${it}ms)" }.orEmpty()
-            sb.appendLine("${entry.formattedTime()} [${entry.category.name}] ${entry.message}$dur")
+            sb.appendLine("${entry.formattedTime()} [${entry.category.name}] ${DiagnosticLogger.redactSecrets(entry.message)}$dur")
         }
-        return sb.toString()
+        return DiagnosticLogger.redactSecrets(sb.toString())
     }
 
     private fun saveCrashSynchronously(

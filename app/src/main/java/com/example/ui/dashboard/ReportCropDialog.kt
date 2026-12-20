@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.diagnostics.DiagnosticCategory
+import com.example.diagnostics.DiagnosticLogger
 import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -139,6 +141,7 @@ fun ReportCropDialog(
                             topFrac = 0f
                             rightFrac = 1f
                             bottomFrac = 1f
+                            DiagnosticLogger.log(DiagnosticCategory.REPORT, "Crop reset to full report")
                         },
                         enabled = !isBusy,
                         modifier = Modifier.testTag("crop_select_all_button")
@@ -345,8 +348,10 @@ fun ReportCropDialog(
                                 if (cropped !== reportBitmap) cropped.recycle()
                                 isBusy = false
                                 res.onSuccess { path ->
+                                    DiagnosticLogger.log(DiagnosticCategory.REPORT, "Saved report to gallery: $path (${croppedW}x${croppedH})")
                                     onFeedback("تم حفظ الصورة في المعرض ($path)")
                                 }.onFailure { err ->
+                                    DiagnosticLogger.log(DiagnosticCategory.ERROR, "[REPORT] Gallery save failed: ${err.javaClass.simpleName}: ${err.message}")
                                     onFeedback("فشل حفظ الصورة: ${err.localizedMessage ?: "خطأ"}")
                                 }
                             }
@@ -384,7 +389,10 @@ fun ReportCropDialog(
                                 )
                                 if (cropped !== reportBitmap) cropped.recycle()
                                 isBusy = false
-                                res.onFailure { err ->
+                                res.onSuccess {
+                                    DiagnosticLogger.log(DiagnosticCategory.REPORT, "Shared cropped report PNG (${croppedW}x${croppedH})")
+                                }.onFailure { err ->
+                                    DiagnosticLogger.log(DiagnosticCategory.ERROR, "[REPORT] Share PNG failed: ${err.javaClass.simpleName}: ${err.message}")
                                     onFeedback("فشل مشاركة الصورة: ${err.localizedMessage ?: "خطأ"}")
                                 }
                             }

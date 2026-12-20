@@ -105,6 +105,8 @@ import com.example.data.local.effectivePaidAmount
 import com.example.data.local.paymentStatus
 import com.example.data.local.recurrence
 import com.example.data.local.remainingAmount
+import com.example.diagnostics.DiagnosticCategory
+import com.example.diagnostics.DiagnosticLogger
 import com.example.ui.diagnostics.BugQuickButton
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
@@ -217,6 +219,7 @@ fun DashboardScreen(
                 isDarkTheme = isDarkTheme,
                 crashCount = crashCount,
                 onAvatarClick = {
+                    DiagnosticLogger.log(DiagnosticCategory.CLICK, "Header avatar tapped (hasCustom=$hasCustomAvatar)")
                     if (hasCustomAvatar) {
                         showAvatarActionsDialog = true
                     } else {
@@ -451,6 +454,7 @@ fun DashboardScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Close month dialog -> close & rollover")
                         showCloseMonthDialog = false
                         onCloseMonthAndRollover(summary.month.id, true)
                     }
@@ -462,13 +466,17 @@ fun DashboardScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(
                         onClick = {
+                            DiagnosticLogger.log(DiagnosticCategory.CLICK, "Close month dialog -> close only")
                             showCloseMonthDialog = false
                             onCloseMonthAndRollover(summary.month.id, false)
                         }
                     ) {
                         Text("إقفال فقط")
                     }
-                    TextButton(onClick = { showCloseMonthDialog = false }) {
+                    TextButton(onClick = {
+                        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Close month dialog -> cancel")
+                        showCloseMonthDialog = false
+                    }) {
                         Text("إلغاء")
                     }
                 }
@@ -605,6 +613,7 @@ fun DashboardScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = {
+                            DiagnosticLogger.log(DiagnosticCategory.CLICK, "Avatar dialog -> change photo")
                             showAvatarActionsDialog = false
                             launchAvatarPicker()
                         },
@@ -621,6 +630,7 @@ fun DashboardScreen(
                     }
                     OutlinedButton(
                         onClick = {
+                            DiagnosticLogger.log(DiagnosticCategory.CLICK, "Avatar dialog -> remove photo")
                             showAvatarActionsDialog = false
                             onRemoveAvatar()
                         },
