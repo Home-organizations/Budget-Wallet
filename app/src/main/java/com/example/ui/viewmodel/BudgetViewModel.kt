@@ -1,5 +1,7 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,6 +10,7 @@ import com.example.data.ai.BudgetToolAction
 import com.example.data.ai.BudgetToolType
 import com.example.data.ai.DEFAULT_GEMINI_MODEL
 import com.example.data.ai.MissingGeminiApiKeyException
+import com.example.data.local.AvatarStorage
 import com.example.data.local.BudgetRepository
 import com.example.data.local.BudgetSummary
 import com.example.data.local.ChatMessageEntity
@@ -80,6 +83,20 @@ class BudgetViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = "حساب محلي • اضغط لتعديل الاسم"
+        )
+
+    val localAvatarPath: StateFlow<String> = preferences.localAvatarPath
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = ""
+        )
+
+    val avatarUpdatedAt: StateFlow<Long> = preferences.avatarUpdatedAt
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = 0L
         )
 
     private val _geminiApiKey = MutableStateFlow(secureKeyStore?.getGeminiApiKey().orEmpty())
@@ -160,6 +177,27 @@ class BudgetViewModel(
         viewModelScope.launch {
             preferences.setLocalProfile(displayName, subtitle)
             _snackbarMessage.value = "تم حفظ اسم الملف الشخصي"
+        }
+    }
+
+    fun saveAvatarFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val result = AvatarStorage.saveAvatarFromUri(context, uri)
+            result.onSuccess { savedPath ->
+                preferences.setLocalAvatar(savedPath, System.currentTimeMillis())
+                _snackbarMessage.value = "تم تحديث الصورة الشخصية"
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "تعذر حفظ الصورة الشخصية."
+            }
+        }
+    }
+
+    fun removeAvatar(context: Context) {
+        viewModelScope.launch {
+            AvatarStorage.deleteAvatar(context)
+            preferences.clearLocalAvatar()
+            _snackbarMessage.value = "تم حذف الصورة والعودة للحرف الافتراضي"
         }
     }
 

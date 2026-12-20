@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -85,6 +86,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import java.io.File
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -129,6 +131,10 @@ import kotlin.math.roundToLong
 fun DashboardScreen(
     userName: String,
     userAvatarUrl: String?,
+    localAvatarPath: String = "",
+    avatarUpdatedAt: Long = 0L,
+    onPickAvatarUri: (android.net.Uri) -> Unit = {},
+    onRemoveAvatar: () -> Unit = {},
     summary: BudgetSummary?,
     allMonths: List<MonthEntity>,
     monthsByYearMonth: Map<String, MonthEntity> = emptyMap(),
@@ -174,6 +180,7 @@ fun DashboardScreen(
     var showFinalReportSheet by remember { mutableStateOf(false) }
     var showAddIncomeDialog by remember { mutableStateOf(false) }
     var showSalaryDatePicker by remember { mutableStateOf(false) }
+    var showAvatarActionsDialog by remember { mutableStateOf(false) }
     var incomeDatePickerTarget by remember { mutableStateOf<IncomeEntryEntity?>(null) }
     var dueDatePickerTarget by remember { mutableStateOf<SubItemEntity?>(null) }
     var editingIncomeEntry by remember { mutableStateOf<IncomeEntryEntity?>(null) }
@@ -184,6 +191,10 @@ fun DashboardScreen(
 
     val realCurrentYm = remember { currentYearMonth() }
     val todayLabel = remember { formatTodayArabicFull() }
+    val launchAvatarPicker = rememberAvatarPickerLauncher(onImagePicked = onPickAvatarUri)
+    val hasCustomAvatar = remember(localAvatarPath, avatarUpdatedAt) {
+        localAvatarPath.isNotBlank() && File(localAvatarPath).let { it.exists() && it.length() > 0L }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -201,9 +212,17 @@ fun DashboardScreen(
         item(key = "header_user") {
             DashboardTopBar(
                 userName = userName,
-                userAvatarUrl = userAvatarUrl,
+                localAvatarPath = localAvatarPath,
+                avatarUpdatedAt = avatarUpdatedAt,
                 isDarkTheme = isDarkTheme,
                 crashCount = crashCount,
+                onAvatarClick = {
+                    if (hasCustomAvatar) {
+                        showAvatarActionsDialog = true
+                    } else {
+                        launchAvatarPicker()
+                    }
+                },
                 onOpenFaultPanel = onOpenFaultPanel,
                 onEditProfileClick = onEditProfileClick,
                 onToggleTheme = { onToggleDarkTheme(!isDarkTheme) }
@@ -571,9 +590,68 @@ fun DashboardScreen(
         )
     }
 
+    if (showAvatarActionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showAvatarActionsDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "الصورة الشخصية",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            showAvatarActionsDialog = false
+                            launchAvatarPicker()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoCamera,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("تغيير الصورة الشخصية")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showAvatarActionsDialog = false
+                            onRemoveAvatar()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AsserTheme.colors.deficit),
+                        border = BorderStroke(1.dp, AsserTheme.colors.deficit.copy(alpha = 0.5f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("حذف الصورة (العودة للحرف)")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showAvatarActionsDialog = false }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
     if (showFinalReportSheet && summary != null) {
         FinalReportSheet(
             summary = summary,
+            userAvatarPath = localAvatarPath,
             onDismiss = { showFinalReportSheet = false },
             onEditItemPayment = { item ->
                 paymentEditingItem = item
@@ -827,9 +905,11 @@ private fun EmptyMonthPromptCard(
 @Composable
 private fun DashboardTopBar(
     userName: String,
-    userAvatarUrl: String?,
+    localAvatarPath: String,
+    avatarUpdatedAt: Long,
     isDarkTheme: Boolean,
     crashCount: Int,
+    onAvatarClick: () -> Unit,
     onOpenFaultPanel: () -> Unit,
     onEditProfileClick: () -> Unit,
     onToggleTheme: () -> Unit
@@ -846,49 +926,26 @@ private fun DashboardTopBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(14.dp))
-                .clickable(onClick = onEditProfileClick)
                 .padding(vertical = 2.dp)
         ) {
-            Box {
-                if (!userAvatarUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = userAvatarUrl,
-                        contentDescription = "صورة حساب المستخدم",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                    )
-                } else {
-                    Surface(
-                        modifier = Modifier.size(44.dp),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = userName.take(1).ifBlank { "أ" },
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(12.dp)
-                        .align(Alignment.BottomStart)
-                        .clip(CircleShape)
-                        .background(AsserTheme.colors.surplus)
-                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
-                )
-            }
+            ProfileAvatarCircle(
+                userName = userName,
+                avatarPath = localAvatarPath,
+                avatarUpdatedAt = avatarUpdatedAt,
+                size = 44.dp,
+                borderWidth = 1.5.dp,
+                showStatusDot = true,
+                onClick = onAvatarClick,
+                modifier = Modifier.testTag("header_profile_avatar")
+            )
 
-            Column {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onEditProfileClick)
+                    .padding(vertical = 2.dp, horizontal = 4.dp)
+            ) {
                 Text(
                     text = userName.ifBlank { "مستخدم محلي" },
                     style = MaterialTheme.typography.titleSmall,

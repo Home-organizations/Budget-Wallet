@@ -94,6 +94,7 @@ private enum class ReportFilter(val labelAr: String) {
 @Composable
 fun FinalReportSheet(
     summary: BudgetSummary,
+    userAvatarPath: String? = null,
     onDismiss: () -> Unit,
     onEditItemPayment: (SubItemEntity) -> Unit
 ) {
@@ -266,7 +267,8 @@ fun FinalReportSheet(
                                         ReportImageRenderer.renderFullReportBitmap(
                                             summary = summary,
                                             filteredCategories = filteredCategories,
-                                            filterLabel = selectedFilter.labelAr
+                                            filterLabel = selectedFilter.labelAr,
+                                            userAvatarPath = userAvatarPath
                                         )
                                     }
                                     isRenderingImage = false

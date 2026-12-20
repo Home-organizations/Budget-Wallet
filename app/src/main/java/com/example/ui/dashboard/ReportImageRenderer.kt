@@ -5,10 +5,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Environment
@@ -19,6 +22,7 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.FileProvider
+import com.example.data.local.AvatarStorage
 import com.example.data.local.BudgetSummary
 import com.example.data.local.CategoryWithItems
 import com.example.data.local.PaymentStatus
@@ -74,82 +78,92 @@ object ReportImageRenderer {
     suspend fun renderFullReportBitmap(
         summary: BudgetSummary,
         filteredCategories: List<CategoryWithItems>,
-        filterLabel: String
+        filterLabel: String,
+        userAvatarPath: String? = null
     ): Bitmap = withContext(Dispatchers.Default) {
-        val contentWidth = (REPORT_WIDTH - OUTER_PAD * 2f).roundToInt()
-        val innerWidth = (contentWidth - CARD_PAD * 2f).roundToInt()
+        val avatarBitmap = AvatarStorage.loadAvatarBitmap(userAvatarPath)
+        try {
+            val contentWidth = (REPORT_WIDTH - OUTER_PAD * 2f).roundToInt()
+            val innerWidth = (contentWidth - CARD_PAD * 2f).roundToInt()
 
-        val titlePaint = textPaint(38f, COLOR_TEXT_MAIN, bold = true)
-        val subtitlePaint = textPaint(24f, COLOR_TEXT_MUTED, bold = false)
-        val sectionPaint = textPaint(27f, COLOR_TEXT_MAIN, bold = true)
-        val bodyPaint = textPaint(23f, COLOR_TEXT_MAIN, bold = false)
-        val bodyBoldPaint = textPaint(23f, COLOR_TEXT_MAIN, bold = true)
-        val labelPaint = textPaint(20f, COLOR_TEXT_MUTED, bold = false)
-        val valueLargePaint = textPaint(27f, COLOR_PRIMARY, bold = true)
-        val badgePaint = textPaint(19f, COLOR_PRIMARY, bold = true)
-        val footerPaint = textPaint(20f, COLOR_TEXT_MUTED, bold = false)
+            val titlePaint = textPaint(38f, COLOR_TEXT_MAIN, bold = true)
+            val subtitlePaint = textPaint(24f, COLOR_TEXT_MUTED, bold = false)
+            val sectionPaint = textPaint(27f, COLOR_TEXT_MAIN, bold = true)
+            val bodyPaint = textPaint(23f, COLOR_TEXT_MAIN, bold = false)
+            val bodyBoldPaint = textPaint(23f, COLOR_TEXT_MAIN, bold = true)
+            val labelPaint = textPaint(20f, COLOR_TEXT_MUTED, bold = false)
+            val valueLargePaint = textPaint(27f, COLOR_PRIMARY, bold = true)
+            val badgePaint = textPaint(19f, COLOR_PRIMARY, bold = true)
+            val footerPaint = textPaint(20f, COLOR_TEXT_MUTED, bold = false)
 
-        val dateGenerated = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-        val monthState = if (summary.month.isClosed) "مقفل 🔒" else "مفتوح"
+            val dateGenerated = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+            val monthState = if (summary.month.isClosed) "مقفل 🔒" else "مفتوح"
 
-        // Dry-run measurement pass so we allocate exact height with zero clipping
-        val measuredHeight = drawContent(
-            canvas = null,
-            summary = summary,
-            filteredCategories = filteredCategories,
-            filterLabel = filterLabel,
-            dateGenerated = dateGenerated,
-            monthState = monthState,
-            contentWidth = contentWidth,
-            innerWidth = innerWidth,
-            titlePaint = titlePaint,
-            subtitlePaint = subtitlePaint,
-            sectionPaint = sectionPaint,
-            bodyPaint = bodyPaint,
-            bodyBoldPaint = bodyBoldPaint,
-            labelPaint = labelPaint,
-            valueLargePaint = valueLargePaint,
-            badgePaint = badgePaint,
-            footerPaint = footerPaint
-        )
+            // Dry-run measurement pass so we allocate exact height with zero clipping
+            val measuredHeight = drawContent(
+                canvas = null,
+                summary = summary,
+                filteredCategories = filteredCategories,
+                filterLabel = filterLabel,
+                dateGenerated = dateGenerated,
+                monthState = monthState,
+                avatarBitmap = avatarBitmap,
+                contentWidth = contentWidth,
+                innerWidth = innerWidth,
+                titlePaint = titlePaint,
+                subtitlePaint = subtitlePaint,
+                sectionPaint = sectionPaint,
+                bodyPaint = bodyPaint,
+                bodyBoldPaint = bodyBoldPaint,
+                labelPaint = labelPaint,
+                valueLargePaint = valueLargePaint,
+                badgePaint = badgePaint,
+                footerPaint = footerPaint
+            )
 
-        val safeRawHeight = max(measuredHeight, 400)
-        val scale = if (safeRawHeight > MAX_BITMAP_HEIGHT) {
-            MAX_BITMAP_HEIGHT.toFloat() / safeRawHeight.toFloat()
-        } else {
-            1f
+            val safeRawHeight = max(measuredHeight, 400)
+            val scale = if (safeRawHeight > MAX_BITMAP_HEIGHT) {
+                MAX_BITMAP_HEIGHT.toFloat() / safeRawHeight.toFloat()
+            } else {
+                1f
+            }
+            val finalWidth = (REPORT_WIDTH * scale).roundToInt().coerceAtLeast(360)
+            val finalHeight = ceil(safeRawHeight * scale).toInt().coerceIn(400, MAX_BITMAP_HEIGHT)
+
+            val bitmap = Bitmap.createBitmap(finalWidth, finalHeight, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(COLOR_BG)
+            if (scale != 1f) {
+                canvas.scale(scale, scale)
+            }
+
+            drawContent(
+                canvas = canvas,
+                summary = summary,
+                filteredCategories = filteredCategories,
+                filterLabel = filterLabel,
+                dateGenerated = dateGenerated,
+                monthState = monthState,
+                avatarBitmap = avatarBitmap,
+                contentWidth = contentWidth,
+                innerWidth = innerWidth,
+                titlePaint = titlePaint,
+                subtitlePaint = subtitlePaint,
+                sectionPaint = sectionPaint,
+                bodyPaint = bodyPaint,
+                bodyBoldPaint = bodyBoldPaint,
+                labelPaint = labelPaint,
+                valueLargePaint = valueLargePaint,
+                badgePaint = badgePaint,
+                footerPaint = footerPaint
+            )
+
+            bitmap
+        } finally {
+            if (avatarBitmap != null && !avatarBitmap.isRecycled) {
+                avatarBitmap.recycle()
+            }
         }
-        val finalWidth = (REPORT_WIDTH * scale).roundToInt().coerceAtLeast(360)
-        val finalHeight = ceil(safeRawHeight * scale).toInt().coerceIn(400, MAX_BITMAP_HEIGHT)
-
-        val bitmap = Bitmap.createBitmap(finalWidth, finalHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        canvas.drawColor(COLOR_BG)
-        if (scale != 1f) {
-            canvas.scale(scale, scale)
-        }
-
-        drawContent(
-            canvas = canvas,
-            summary = summary,
-            filteredCategories = filteredCategories,
-            filterLabel = filterLabel,
-            dateGenerated = dateGenerated,
-            monthState = monthState,
-            contentWidth = contentWidth,
-            innerWidth = innerWidth,
-            titlePaint = titlePaint,
-            subtitlePaint = subtitlePaint,
-            sectionPaint = sectionPaint,
-            bodyPaint = bodyPaint,
-            bodyBoldPaint = bodyBoldPaint,
-            labelPaint = labelPaint,
-            valueLargePaint = valueLargePaint,
-            badgePaint = badgePaint,
-            footerPaint = footerPaint
-        )
-
-        bitmap
     }
 
     private fun drawContent(
@@ -159,6 +173,7 @@ object ReportImageRenderer {
         filterLabel: String,
         dateGenerated: String,
         monthState: String,
+        avatarBitmap: Bitmap?,
         contentWidth: Int,
         innerWidth: Int,
         titlePaint: TextPaint,
@@ -183,17 +198,27 @@ object ReportImageRenderer {
         val right = OUTER_PAD + contentWidth
 
         // --- 1. Header Card ---
-        val headerTitle = makeRtlLayout("التقرير النهائي للميزانية • AsserWallet", titlePaint, innerWidth)
+        val avatarSize = 84f
+        val headerTextWidth = if (avatarBitmap != null) (innerWidth - avatarSize - 20f).roundToInt() else innerWidth
+        val headerTitle = makeRtlLayout("التقرير النهائي للميزانية • AsserWallet", titlePaint, headerTextWidth)
         val headerSub = makeRtlLayout(
             "الشهر: ${summary.month.title} (${summary.month.yearMonth})  •  الحالة: $monthState\nالفلتر: $filterLabel  •  التاريخ: $dateGenerated",
             subtitlePaint,
-            innerWidth
+            headerTextWidth
         )
-        val headerCardH = CARD_PAD + headerTitle.height + 10f + headerSub.height + CARD_PAD
+        val headerTextBlockH = headerTitle.height + 10f + headerSub.height
+        val headerCardH = CARD_PAD + max(headerTextBlockH, if (avatarBitmap != null) avatarSize else 0f) + CARD_PAD
         if (canvas != null) {
             drawRoundedCard(canvas, RectF(left, y, right, y + headerCardH), 26f, COLOR_PRIMARY_SOFT, COLOR_PRIMARY, fillPaint, strokePaint, strokeWidth = 2.5f)
-            drawLayout(canvas, headerTitle, left + CARD_PAD, y + CARD_PAD)
-            drawLayout(canvas, headerSub, left + CARD_PAD, y + CARD_PAD + headerTitle.height + 10f)
+            if (avatarBitmap != null) {
+                val cx = right - CARD_PAD - avatarSize / 2f
+                val cyAvatar = y + headerCardH / 2f
+                drawCircularBitmap(canvas, avatarBitmap, cx, cyAvatar, avatarSize / 2f, COLOR_PRIMARY)
+            }
+            val textLeft = left + CARD_PAD
+            val textTop = y + (headerCardH - headerTextBlockH) / 2f
+            drawLayout(canvas, headerTitle, textLeft, textTop)
+            drawLayout(canvas, headerSub, textLeft, textTop + headerTitle.height + 10f)
         }
         y += headerCardH + CARD_GAP
 
@@ -460,6 +485,31 @@ object ReportImageRenderer {
             textAlign = Paint.Align.LEFT
         }
         canvas.drawText(amount, left, top + 34f, amtPaint)
+    }
+
+    private fun drawCircularBitmap(
+        canvas: Canvas,
+        bitmap: Bitmap,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        borderColor: Int
+    ) {
+        val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val scale = max((radius * 2f) / bitmap.width.toFloat(), (radius * 2f) / bitmap.height.toFloat())
+        val matrix = Matrix().apply {
+            setScale(scale, scale)
+            postTranslate(cx - (bitmap.width * scale) / 2f, cy - (bitmap.height * scale) / 2f)
+        }
+        shader.setLocalMatrix(matrix)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader }
+        canvas.drawCircle(cx, cy, radius, paint)
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = borderColor
+        }
+        canvas.drawCircle(cx, cy, radius, borderPaint)
     }
 
     private fun drawRoundedCard(

@@ -116,6 +116,8 @@ private fun MainBudgetShell(
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
     val localDisplayName by viewModel.localDisplayName.collectAsStateWithLifecycle()
     val localSubtitle by viewModel.localSubtitle.collectAsStateWithLifecycle()
+    val localAvatarPath by viewModel.localAvatarPath.collectAsStateWithLifecycle()
+    val avatarUpdatedAt by viewModel.avatarUpdatedAt.collectAsStateWithLifecycle()
     val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
     val geminiModel by viewModel.geminiModel.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
@@ -127,6 +129,7 @@ private fun MainBudgetShell(
     var showQuickChatSheet by remember { mutableStateOf(false) }
     var showFaultPanelSheet by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(snackbarMessage) {
@@ -224,6 +227,10 @@ private fun MainBudgetShell(
             AppTab.DASHBOARD -> DashboardScreen(
                 userName = localDisplayName,
                 userAvatarUrl = null,
+                localAvatarPath = localAvatarPath,
+                avatarUpdatedAt = avatarUpdatedAt,
+                onPickAvatarUri = { uri -> viewModel.saveAvatarFromUri(context, uri) },
+                onRemoveAvatar = { viewModel.removeAvatar(context) },
                 summary = summary,
                 allMonths = allMonths,
                 monthsByYearMonth = monthsByYearMonth,
@@ -288,6 +295,10 @@ private fun MainBudgetShell(
             AppTab.SETTINGS -> SettingsScreen(
                 userName = localDisplayName,
                 userEmail = localSubtitle,
+                localAvatarPath = localAvatarPath,
+                avatarUpdatedAt = avatarUpdatedAt,
+                onPickAvatarUri = { uri -> viewModel.saveAvatarFromUri(context, uri) },
+                onRemoveAvatar = { viewModel.removeAvatar(context) },
                 isDarkTheme = isDarkTheme,
                 geminiApiKey = geminiApiKey,
                 geminiModel = geminiModel,

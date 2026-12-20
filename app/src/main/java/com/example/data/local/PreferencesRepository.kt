@@ -22,6 +22,8 @@ class PreferencesRepository(private val context: Context) {
         val ACTIVE_MONTH_ID = longPreferencesKey("active_month_id")
         val LOCAL_DISPLAY_NAME = stringPreferencesKey("local_display_name")
         val LOCAL_SUBTITLE = stringPreferencesKey("local_subtitle")
+        val LOCAL_AVATAR_PATH = stringPreferencesKey("local_avatar_path")
+        val AVATAR_UPDATED_AT = longPreferencesKey("avatar_updated_at")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
     }
 
@@ -40,6 +42,14 @@ class PreferencesRepository(private val context: Context) {
 
     val localSubtitle: Flow<String> = context.asserPrefsDataStore.data.map { prefs ->
         prefs[Keys.LOCAL_SUBTITLE].orEmpty().ifBlank { "حساب محلي • اضغط لتعديل الاسم" }
+    }
+
+    val localAvatarPath: Flow<String> = context.asserPrefsDataStore.data.map { prefs ->
+        prefs[Keys.LOCAL_AVATAR_PATH].orEmpty()
+    }
+
+    val avatarUpdatedAt: Flow<Long> = context.asserPrefsDataStore.data.map { prefs ->
+        prefs[Keys.AVATAR_UPDATED_AT] ?: 0L
     }
 
     val geminiModel: Flow<String> = context.asserPrefsDataStore.data.map { prefs ->
@@ -62,6 +72,20 @@ class PreferencesRepository(private val context: Context) {
         context.asserPrefsDataStore.edit { prefs ->
             prefs[Keys.LOCAL_DISPLAY_NAME] = displayName.trim().ifBlank { "مستخدم محلي" }
             prefs[Keys.LOCAL_SUBTITLE] = subtitle.trim().ifBlank { "حساب محلي • اضغط لتعديل الاسم" }
+        }
+    }
+
+    suspend fun setLocalAvatar(path: String, updatedAt: Long = System.currentTimeMillis()) {
+        context.asserPrefsDataStore.edit { prefs ->
+            prefs[Keys.LOCAL_AVATAR_PATH] = path
+            prefs[Keys.AVATAR_UPDATED_AT] = updatedAt
+        }
+    }
+
+    suspend fun clearLocalAvatar() {
+        context.asserPrefsDataStore.edit { prefs ->
+            prefs.remove(Keys.LOCAL_AVATAR_PATH)
+            prefs[Keys.AVATAR_UPDATED_AT] = System.currentTimeMillis()
         }
     }
 

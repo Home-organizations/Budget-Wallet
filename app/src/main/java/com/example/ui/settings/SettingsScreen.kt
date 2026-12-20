@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Upload
@@ -82,6 +83,8 @@ import com.example.data.local.MonthEntity
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
 import com.example.ui.dashboard.CreateMonthDialog
+import com.example.ui.dashboard.ProfileAvatarCircle
+import com.example.ui.dashboard.rememberAvatarPickerLauncher
 import com.example.ui.diagnostics.InAppUpdaterCard
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
@@ -90,6 +93,7 @@ import com.example.util.formatCurrency
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -98,6 +102,10 @@ import java.util.Locale
 fun SettingsScreen(
     userName: String,
     userEmail: String,
+    localAvatarPath: String = "",
+    avatarUpdatedAt: Long = 0L,
+    onPickAvatarUri: (Uri) -> Unit = {},
+    onRemoveAvatar: () -> Unit = {},
     isDarkTheme: Boolean,
     geminiApiKey: String = "",
     geminiModel: String = DEFAULT_GEMINI_MODEL,
@@ -122,6 +130,10 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val diag by DiagnosticLogger.snapshot.collectAsStateWithLifecycle()
     val updateState by AppUpdateManager.state.collectAsStateWithLifecycle()
+    val launchAvatarPicker = rememberAvatarPickerLauncher(onImagePicked = onPickAvatarUri)
+    val hasCustomAvatar = remember(localAvatarPath, avatarUpdatedAt) {
+        localAvatarPath.isNotBlank() && File(localAvatarPath).let { it.exists() && it.length() > 0L }
+    }
     var showCreateMonthDialog by remember { mutableStateOf(false) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
 
@@ -219,20 +231,15 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Surface(
-                            modifier = Modifier.size(54.dp),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = userName.take(1).ifBlank { "أ" },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
+                        ProfileAvatarCircle(
+                            userName = userName,
+                            avatarPath = localAvatarPath,
+                            avatarUpdatedAt = avatarUpdatedAt,
+                            size = 56.dp,
+                            borderWidth = 1.5.dp,
+                            onClick = launchAvatarPicker,
+                            modifier = Modifier.testTag("settings_profile_avatar")
+                        )
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -254,6 +261,43 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = launchAvatarPicker,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("pick_avatar_settings_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoCamera,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (hasCustomAvatar) "تغيير الصورة" else "اختيار صورة")
+                        }
+                        if (hasCustomAvatar) {
+                            OutlinedButton(
+                                onClick = onRemoveAvatar,
+                                modifier = Modifier
+                                    .height(46.dp)
+                                    .testTag("remove_avatar_settings_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = AsserTheme.colors.deficit
+                                ),
+                                border = BorderStroke(1.dp, AsserTheme.colors.deficit.copy(alpha = 0.5f))
+                            ) {
+                                Text("حذف")
+                            }
                         }
                     }
 
