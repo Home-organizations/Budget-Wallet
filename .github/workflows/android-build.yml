@@ -76,7 +76,13 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
-            echo "Generated temporary debug.keystore for CI build."
+            echo "::warning::Generated temporary debug.keystore for CI build. Updates over prior APKs may fail until DEBUG_KEYSTORE_BASE64 secret or debug.keystore.base64 is present."
+          fi
+
+          if [ -f debug.keystore ]; then
+            echo "=== Verified APK Signing Header (public fingerprint) ==="
+            keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -E "Owner:|SHA1:|SHA256:" || true
+            echo "========================================================"
           fi
 
           if [ -f app/google-services.json ]; then

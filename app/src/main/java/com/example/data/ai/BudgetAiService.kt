@@ -5,6 +5,7 @@ import com.example.data.local.ChatMessageEntity
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -171,6 +172,13 @@ class BudgetAiService {
         budgetSnapshotText: String,
         recentHistory: List<ChatMessageEntity>
     ): AiBudgetResult {
+        try {
+            FirebaseApp.getInstance()
+        } catch (_: IllegalStateException) {
+            throw IllegalStateException(
+                "مساعد Gemini غير مفعّل في هذه النسخة لأن ملف google-services.json غير مضاف. أضف سر GOOGLE_SERVICES_JSON_BASE64 في GitHub Secrets وأعد البناء لتشغيل المساعد."
+            )
+        }
         val startMs = System.currentTimeMillis()
         var modelUsed = PRIMARY_MODEL
 

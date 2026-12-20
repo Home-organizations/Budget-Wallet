@@ -52,22 +52,26 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.isFirebaseReady
 import com.example.auth.signOutFromGoogle
 import com.example.data.local.AsserWalletDatabase
 import com.example.data.local.BudgetRepository
 import com.example.data.local.PreferencesRepository
+import com.example.diagnostics.CrashReportManager
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
 import com.example.ui.auth.AuthScreen
 import com.example.ui.chat.BudgetChatPanel
 import com.example.ui.chat.ChatScreen
 import com.example.ui.dashboard.DashboardScreen
+import com.example.ui.diagnostics.FaultPanelSheet
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.AsserWalletTheme
 import com.example.ui.viewmodel.BudgetViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 
 private enum class AppTab(
@@ -84,28 +88,61 @@ fun AsserWalletAppRoot() {
     val context = LocalContext.current
     val preferences = remember(context) { PreferencesRepository(context.applicationContext) }
     val isDarkTheme by preferences.isDarkTheme.collectAsStateWithLifecycle(initialValue = true)
+    val firebaseReady = remember(context) { isFirebaseReady(context) }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    var currentUser by remember(firebaseReady) {
+        mutableStateOf<FirebaseUser?>(
+            if (firebaseReady) {
+                try {
+                    Firebase.auth.currentUser
+                } catch (_: Throwable) {
+                    null
+                }
+            } else {
+                null
+            }
+        )
+    }
+
+    if (firebaseReady) {
+        DisposableEffect(Unit) {
+            val auth = Firebase.auth
+            val listener = FirebaseAuth.AuthStateListener { state ->
+                currentUser = state.currentUser
+            }
+            auth.addAuthStateListener(listener)
+            onDispose { auth.removeAuthStateListener(listener) }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     AsserWalletTheme(darkTheme = isDarkTheme) {
-        if (currentUser == null) {
+        if (firebaseReady && currentUser == null) {
             AuthScreen(
                 onAuthSuccess = {
-                    currentUser = Firebase.auth.currentUser
+                    currentUser = try {
+                        Firebase.auth.currentUser
+                    } catch (_: Throwable) {
+                        null
+                    }
                 }
             )
         } else {
-            val uid = currentUser!!.uid
-            val userName = currentUser?.displayName.orEmpty()
-            val userEmail = currentUser?.email.orEmpty()
-            val userAvatarUrl = currentUser?.photoUrl?.toString()
+            val uid = if (firebaseReady) currentUser!!.uid else "local_offline"
+            val userName = if (firebaseReady) {
+                currentUser?.displayName.orEmpty()
+            } else {
+                "مستخدم محلي"
+            }
+            val userEmail = if (firebaseReady) {
+                currentUser?.email.orEmpty()
+            } else {
+                "وضع محلي (بدون google-services.json)"
+            }
+            val userAvatarUrl = if (firebaseReady) {
+                currentUser?.photoUrl?.toString()
+            } else {
+                null
+            }
 
             key(uid) {
                 val appContext = context.applicationContext
@@ -126,6 +163,7 @@ fun AsserWalletAppRoot() {
                     userName = userName,
                     userEmail = userEmail,
                     userAvatarUrl = userAvatarUrl,
+                    isFirebaseReady = firebaseReady,
                     viewModel = budgetViewModel
                 )
             }
@@ -139,6 +177,7 @@ private fun MainAuthenticatedShell(
     userName: String,
     userEmail: String,
     userAvatarUrl: String?,
+    isFirebaseReady: Boolean,
     viewModel: BudgetViewModel
 ) {
     val context = LocalContext.current
@@ -152,9 +191,11 @@ private fun MainAuthenticatedShell(
     val chatSendState by viewModel.chatSendState.collectAsStateWithLifecycle()
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val crashes by CrashReportManager.crashes.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(AppTab.DASHBOARD) }
     var showQuickChatSheet by remember { mutableStateOf(false) }
+    var showFaultPanelSheet by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -256,6 +297,9 @@ private fun MainAuthenticatedShell(
                 summary = summary,
                 allMonths = allMonths,
                 isDarkTheme = isDarkTheme,
+                isFirebaseReady = isFirebaseReady,
+                crashCount = crashes.size,
+                onOpenFaultPanel = { showFaultPanelSheet = true },
                 onToggleDarkTheme = viewModel::toggleDarkTheme,
                 onSelectMonth = viewModel::selectMonth,
                 onCreateMonth = { title, salary, clone ->
@@ -296,6 +340,9 @@ private fun MainAuthenticatedShell(
                 userEmail = userEmail,
                 userAvatarUrl = userAvatarUrl,
                 isDarkTheme = isDarkTheme,
+                isFirebaseReady = isFirebaseReady,
+                crashCount = crashes.size,
+                onOpenFaultPanel = { showFaultPanelSheet = true },
                 allMonths = allMonths,
                 activeMonthId = activeMonthId,
                 onToggleDarkTheme = viewModel::toggleDarkTheme,
@@ -310,7 +357,7 @@ private fun MainAuthenticatedShell(
                 onDeleteMonth = viewModel::deleteMonth,
                 onRestoreDefaultDecember = viewModel::createDefaultDecemberTemplate,
                 onSignOut = {
-                    signOutFromGoogle(credentialManager, scope)
+                    signOutFromGoogle(context, credentialManager, scope)
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -360,5 +407,11 @@ private fun MainAuthenticatedShell(
                 )
             }
         }
+    }
+
+    if (showFaultPanelSheet) {
+        FaultPanelSheet(
+            onDismiss = { showFaultPanelSheet = false }
+        )
     }
 }

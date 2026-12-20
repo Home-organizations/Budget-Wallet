@@ -55,9 +55,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
+import com.example.diagnostics.CrashReportManager
+import com.example.ui.diagnostics.BugQuickButton
+import com.example.ui.diagnostics.FaultPanelSheet
 import com.example.ui.theme.AsserTheme
 
 @Composable
@@ -71,6 +75,8 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var isCheckingAuto by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showFaultPanel by remember { mutableStateOf(false) }
+    val crashes by CrashReportManager.crashes.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -115,6 +121,14 @@ fun AuthScreen(
             .windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.Center
     ) {
+        BugQuickButton(
+            crashCount = crashes.size,
+            onClick = { showFaultPanel = true },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -293,6 +307,10 @@ fun AuthScreen(
                 textAlign = TextAlign.Center
             )
         }
+    }
+
+    if (showFaultPanel) {
+        FaultPanelSheet(onDismiss = { showFaultPanel = false })
     }
 }
 

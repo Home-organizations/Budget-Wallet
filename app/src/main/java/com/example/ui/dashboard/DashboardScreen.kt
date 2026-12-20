@@ -76,6 +76,7 @@ import com.example.data.local.CategoryEntity
 import com.example.data.local.CategoryWithItems
 import com.example.data.local.MonthEntity
 import com.example.data.local.SubItemEntity
+import com.example.ui.diagnostics.BugQuickButton
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
 import com.example.util.CURRENCY_SYMBOL
@@ -93,6 +94,9 @@ fun DashboardScreen(
     summary: BudgetSummary?,
     allMonths: List<MonthEntity>,
     isDarkTheme: Boolean,
+    isFirebaseReady: Boolean = true,
+    crashCount: Int = 0,
+    onOpenFaultPanel: () -> Unit = {},
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectMonth: (Long) -> Unit,
     onCreateMonth: (title: String, baseSalary: Double, cloneCurrent: Boolean) -> Unit,
@@ -147,6 +151,9 @@ fun DashboardScreen(
                 userName = userName,
                 userAvatarUrl = userAvatarUrl,
                 isDarkTheme = isDarkTheme,
+                isFirebaseReady = isFirebaseReady,
+                crashCount = crashCount,
+                onOpenFaultPanel = onOpenFaultPanel,
                 onToggleTheme = { onToggleDarkTheme(!isDarkTheme) }
             )
         }
@@ -310,6 +317,9 @@ private fun DashboardTopBar(
     userName: String,
     userAvatarUrl: String?,
     isDarkTheme: Boolean,
+    isFirebaseReady: Boolean,
+    crashCount: Int,
+    onOpenFaultPanel: () -> Unit,
     onToggleTheme: () -> Unit
 ) {
     Row(
@@ -357,37 +367,48 @@ private fun DashboardTopBar(
                         .size(12.dp)
                         .align(Alignment.BottomStart)
                         .clip(CircleShape)
-                        .background(AsserTheme.colors.surplus)
+                        .background(if (isFirebaseReady) AsserTheme.colors.surplus else AsserTheme.colors.gold)
                         .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
                 )
             }
 
             Column {
                 Text(
-                    text = userName.ifBlank { "حساب Google" },
+                    text = userName.ifBlank { if (isFirebaseReady) "حساب Google" else "مستخدم محلي" },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "AsserWallet • متصل وحفظ محلي",
+                    text = if (isFirebaseReady) "AsserWallet • متصل وحفظ محلي" else "AsserWallet • وضع محلي",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
+                    color = if (isFirebaseReady) MaterialTheme.colorScheme.primary else AsserTheme.colors.gold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        IconButton(
-            onClick = onToggleTheme,
-            modifier = Modifier.testTag("theme_toggle_button")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(
-                imageVector = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                contentDescription = if (isDarkTheme) "التبديل للوضع الفاتح" else "التبديل للوضع الداكن",
-                tint = AsserTheme.colors.gold,
-                modifier = Modifier.size(22.dp)
+            BugQuickButton(
+                crashCount = crashCount,
+                onClick = onOpenFaultPanel
             )
+            IconButton(
+                onClick = onToggleTheme,
+                modifier = Modifier.testTag("theme_toggle_button")
+            ) {
+                Icon(
+                    imageVector = if (isDarkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                    contentDescription = if (isDarkTheme) "التبديل للوضع الفاتح" else "التبديل للوضع الداكن",
+                    tint = AsserTheme.colors.gold,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
     }
 }

@@ -23,10 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,24 +44,30 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.BuildConfig
 import com.example.data.local.MonthEntity
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
 import com.example.ui.dashboard.CreateMonthDialog
+import com.example.ui.diagnostics.InAppUpdaterCard
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
+import com.example.updater.AppUpdateManager
 import com.example.util.formatCurrency
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
@@ -67,6 +75,9 @@ fun SettingsScreen(
     userEmail: String,
     userAvatarUrl: String?,
     isDarkTheme: Boolean,
+    isFirebaseReady: Boolean = true,
+    crashCount: Int = 0,
+    onOpenFaultPanel: () -> Unit = {},
     allMonths: List<MonthEntity>,
     activeMonthId: Long?,
     onToggleDarkTheme: (Boolean) -> Unit,
@@ -77,7 +88,10 @@ fun SettingsScreen(
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val diag by DiagnosticLogger.snapshot.collectAsStateWithLifecycle()
+    val updateState by AppUpdateManager.state.collectAsStateWithLifecycle()
     var showCreateMonthDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -166,25 +180,117 @@ fun SettingsScreen(
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = onSignOut,
+                    if (isFirebaseReady) {
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("sign_out_button"),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = AsserTheme.colors.deficit
+                            ),
+                            border = BorderStroke(1.dp, AsserTheme.colors.deficit.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Logout,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("تسجيل الخروج من حساب Google")
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = AsserTheme.colors.inputBackground
+                        ) {
+                            Text(
+                                text = "يعمل التطبيق حالياً في الوضع المحلي بالكامل. لتفعيل تسجيل الدخول بحساب Google ومساعد Gemini أضف سر GOOGLE_SERVICES_JSON_BASE64 في GitHub Secrets.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AsserTheme.colors.gold,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // In-App Updater Card
+        item(key = "updater_card") {
+            InAppUpdaterCard(
+                updateState = updateState,
+                currentVersion = BuildConfig.VERSION_NAME,
+                onCheck = { scope.launch { AppUpdateManager.checkForUpdates() } },
+                onInstall = { release ->
+                    scope.launch { AppUpdateManager.downloadAndInstall(context, release) }
+                },
+                onRetryInstall = { release, file ->
+                    AppUpdateManager.triggerInstall(context, release, file)
+                }
+            )
+        }
+
+        // Fault & Bug Panel Button Card
+        item(key = "fault_panel_card") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (crashCount > 0) AsserTheme.colors.deficit.copy(alpha = 0.55f) else AsserTheme.colors.cardBorder
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BugReport,
+                            contentDescription = null,
+                            tint = if (crashCount > 0) AsserTheme.colors.deficit else AsserTheme.colors.gold
+                        )
+                        Column {
+                            Text(
+                                text = "لوحة الأعطال وتقارير البجز",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "عرض الأعطال المحفوظة، نسخ/مشاركة التقرير، والتحقق من بصمة الترويسة.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onOpenFaultPanel,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("sign_out_button"),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = AsserTheme.colors.deficit
-                        ),
-                        border = BorderStroke(1.dp, AsserTheme.colors.deficit.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(14.dp)
+                            .testTag("open_fault_panel_settings_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (crashCount > 0) AsserTheme.colors.deficit else MaterialTheme.colorScheme.primary
+                        )
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Logout,
+                            imageVector = Icons.Outlined.BugReport,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("تسجيل الخروج من حساب Google")
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (crashCount > 0) "فتح لوحة الأعطال ($crashCount)" else "فتح لوحة الأعطال والبجز"
+                        )
                     }
                 }
             }

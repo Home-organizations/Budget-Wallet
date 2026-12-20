@@ -41,6 +41,10 @@ fun attemptAutoSignIn(
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit
 ) {
+    if (!isFirebaseReady(context)) {
+        onUnauthenticated()
+        return
+    }
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
         return
@@ -96,6 +100,10 @@ fun onGoogleSignInClicked(
     onAuthError: (String) -> Unit,
     onAuthCancelled: () -> Unit
 ) {
+    if (!isFirebaseReady(context)) {
+        onAuthError("تسجيل الدخول بحساب Google غير مفعّل لأن ملف google-services.json غير مضاف في هذه النسخة.")
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("تعذر تشغيل تسجيل الدخول بحساب جوجل بدون سياق الشاشة.")
         return
@@ -140,6 +148,7 @@ fun onGoogleSignInClicked(
 }
 
 fun signOutFromGoogle(
+    context: Context,
     credentialManager: CredentialManager,
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
@@ -151,7 +160,9 @@ fun signOutFromGoogle(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                if (isFirebaseReady(context)) {
+                    Firebase.auth.signOut()
+                }
                 DiagnosticLogger.log(DiagnosticCategory.AUTH, "Signed out of Google account")
                 onSignOutComplete()
             }
