@@ -1,0 +1,6 @@
+{
+  "name": "AsserWallet",
+  "description": "Arabic RTL household budget calculator and manager with local Room storage, Google Sign-In, and integrated Gemini AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
