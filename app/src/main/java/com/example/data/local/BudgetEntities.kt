@@ -15,6 +15,27 @@ data class MonthEntity(
 )
 
 @Entity(
+    tableName = "income_entries",
+    foreignKeys = [
+        ForeignKey(
+            entity = MonthEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["monthId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index("monthId")]
+)
+data class IncomeEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val monthId: Long,
+    val name: String,
+    val type: String,
+    val amount: Double,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
     tableName = "categories",
     foreignKeys = [
         ForeignKey(
@@ -53,7 +74,9 @@ data class SubItemEntity(
     val name: String,
     val amount: Double,
     val maxSlider: Double,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val paidAmount: Double = 0.0,
+    val isMarkedPaid: Boolean = false
 )
 
 @Entity(tableName = "chat_messages")

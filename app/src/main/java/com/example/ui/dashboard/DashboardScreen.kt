@@ -31,8 +31,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.IndeterminateCheckBox
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -42,6 +48,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -68,14 +75,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.BudgetSummary
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CategoryWithItems
+import com.example.data.local.IncomeEntryEntity
 import com.example.data.local.MonthEntity
+import com.example.data.local.PaymentStatus
 import com.example.data.local.SubItemEntity
+import com.example.data.local.effectivePaidAmount
+import com.example.data.local.paymentStatus
+import com.example.data.local.remainingAmount
 import com.example.ui.diagnostics.BugQuickButton
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
@@ -102,6 +115,11 @@ fun DashboardScreen(
     onCreateMonth: (title: String, baseSalary: Double, cloneCurrent: Boolean) -> Unit,
     onBaseSalaryChange: (Double) -> Unit,
     onExtraIncentivesChange: (Double?) -> Unit,
+    onAddIncomeEntry: (name: String, type: String, amount: Double) -> Unit = { _, _, _ -> },
+    onUpdateIncomeEntry: (id: Long, name: String, type: String, amount: Double) -> Unit = { _, _, _, _ -> },
+    onDeleteIncomeEntry: (Long) -> Unit = {},
+    onToggleSubItemPaid: (Long) -> Unit = {},
+    onSetSubItemPayment: (itemId: Long, paidAmount: Double, isMarkedPaid: Boolean) -> Unit = { _, _, _ -> },
     onToggleCategoryExpanded: (Long, Boolean) -> Unit,
     onAddCategory: (name: String, colorHex: String) -> Unit,
     onUpdateCategory: (id: Long, name: String, colorHex: String) -> Unit,
@@ -115,6 +133,10 @@ fun DashboardScreen(
     var showMonthPicker by remember { mutableStateOf(false) }
     var showCreateMonthDialog by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var showFinalReportSheet by remember { mutableStateOf(false) }
+    var showAddIncomeDialog by remember { mutableStateOf(false) }
+    var editingIncomeEntry by remember { mutableStateOf<IncomeEntryEntity?>(null) }
+    var paymentEditingItem by remember { mutableStateOf<SubItemEntity?>(null) }
     var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
     var addingItemForCategory by remember { mutableStateOf<CategoryEntity?>(null) }
     var editingItemPair by remember { mutableStateOf<Pair<CategoryEntity, SubItemEntity>?>(null) }
@@ -164,7 +186,9 @@ fun DashboardScreen(
                 summary = summary,
                 onMonthPillClick = { showMonthPicker = true },
                 onBaseSalaryChange = onBaseSalaryChange,
-                onExtraIncentivesChange = onExtraIncentivesChange
+                onAddIncomeClick = { showAddIncomeDialog = true },
+                onEditIncomeClick = { entry -> editingIncomeEntry = entry },
+                onOpenFinalReport = { showFinalReportSheet = true }
             )
         }
 
@@ -184,9 +208,10 @@ fun DashboardScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "${summary.categories.size} أقسام رئيسية",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "${summary.paidItemsCount}/${summary.totalItemsCount} مدفوع",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                    color = AsserTheme.colors.surplus,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
@@ -207,6 +232,8 @@ fun DashboardScreen(
                 onEditCategory = { editingCategory = categoryWithItems.category },
                 onAddSubItemClick = { addingItemForCategory = categoryWithItems.category },
                 onSubItemAmountChange = onUpdateSubItemAmount,
+                onToggleSubItemPaid = { item -> onToggleSubItemPaid(item.id) },
+                onOpenPaymentDialog = { item -> paymentEditingItem = item },
                 onEditSubItem = { item -> editingItemPair = categoryWithItems.category to item },
                 onDeleteSubItem = { item -> onDeleteSubItem(item.id) }
             )
@@ -307,6 +334,53 @@ fun DashboardScreen(
             onSave = { name, amount, maxSlider ->
                 editingItemPair = null
                 onUpdateSubItemDetails(item.id, name, amount, maxSlider ?: item.maxSlider)
+            }
+        )
+    }
+
+    if (showAddIncomeDialog) {
+        IncomeEntryDialog(
+            existingEntry = null,
+            onDismiss = { showAddIncomeDialog = false },
+            onSave = { name, type, amount ->
+                showAddIncomeDialog = false
+                onAddIncomeEntry(name, type, amount)
+            }
+        )
+    }
+
+    editingIncomeEntry?.let { entry ->
+        IncomeEntryDialog(
+            existingEntry = entry,
+            onDismiss = { editingIncomeEntry = null },
+            onSave = { name, type, amount ->
+                editingIncomeEntry = null
+                onUpdateIncomeEntry(entry.id, name, type, amount)
+            },
+            onDelete = {
+                editingIncomeEntry = null
+                onDeleteIncomeEntry(entry.id)
+            }
+        )
+    }
+
+    paymentEditingItem?.let { item ->
+        PaymentStatusDialog(
+            item = item,
+            onDismiss = { paymentEditingItem = null },
+            onSave = { paidAmount, isMarkedPaid ->
+                paymentEditingItem = null
+                onSetSubItemPayment(item.id, paidAmount, isMarkedPaid)
+            }
+        )
+    }
+
+    if (showFinalReportSheet) {
+        FinalReportSheet(
+            summary = summary,
+            onDismiss = { showFinalReportSheet = false },
+            onEditItemPayment = { item ->
+                paymentEditingItem = item
             }
         )
     }
@@ -413,19 +487,19 @@ private fun DashboardTopBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SummaryHeaderCard(
     summary: BudgetSummary,
     onMonthPillClick: () -> Unit,
     onBaseSalaryChange: (Double) -> Unit,
-    onExtraIncentivesChange: (Double?) -> Unit
+    onAddIncomeClick: () -> Unit,
+    onEditIncomeClick: (IncomeEntryEntity) -> Unit,
+    onOpenFinalReport: () -> Unit
 ) {
     // Keep editable input strings locally so cursor & typing never jump during recomposition.
     var salaryText by remember(summary.month.id) {
         mutableStateOf(formatPlainNumberForInput(summary.month.monthlyIncome))
-    }
-    var incentivesText by remember(summary.month.id) {
-        mutableStateOf(formatPlainNumberForInput(summary.month.extraIncentives))
     }
 
     // Sync external updates (e.g., from AI Chat tool execution) when values drift from parsed text.
@@ -433,15 +507,6 @@ private fun SummaryHeaderCard(
         val currentParsed = parseLocalizedDouble(salaryText) ?: 0.0
         if (kotlin.math.abs(currentParsed - summary.month.monthlyIncome) > 0.5) {
             salaryText = formatPlainNumberForInput(summary.month.monthlyIncome)
-        }
-    }
-    LaunchedEffect(summary.month.extraIncentives) {
-        val currentParsed = parseLocalizedDouble(incentivesText)
-        val dbVal = summary.month.extraIncentives
-        if (dbVal == null && currentParsed != null && currentParsed > 0.0) {
-            incentivesText = ""
-        } else if (dbVal != null && kotlin.math.abs((currentParsed ?: 0.0) - dbVal) > 0.5) {
-            incentivesText = formatPlainNumberForInput(dbVal)
         }
     }
 
@@ -541,7 +606,7 @@ private fun SummaryHeaderCard(
                 )
             }
 
-            // Dual Editable Income Inputs: Base Salary + Extra Work Incentives
+            // Dual Income Section: Base Salary + Multiple Additional Income Sources
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -561,24 +626,105 @@ private fun SummaryHeaderCard(
                         .testTag("base_salary_input")
                 )
 
-                IncomeInputBox(
-                    label = "حوافز إضافية من العمل",
-                    placeholder = "فارغ (اختياري)",
-                    text = incentivesText,
-                    onTextChange = { input ->
-                        incentivesText = input
-                        val parsed = parseLocalizedDouble(input)
-                        onExtraIncentivesChange(parsed?.takeIf { it > 0.0 })
-                    },
-                    accentColor = AsserTheme.colors.gold,
-                    leadingIcon = Icons.Outlined.WorkOutline,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("extra_incentives_input")
-                )
+                // Additional Income Summary / Add Trigger Card
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WorkOutline,
+                            contentDescription = null,
+                            tint = AsserTheme.colors.gold,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "دخل إضافي (${summary.incomeEntries.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Surface(
+                        onClick = onAddIncomeClick,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("add_income_entry_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = AsserTheme.colors.inputBackground,
+                        border = BorderStroke(1.dp, AsserTheme.colors.gold.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (summary.extraIncentives > 0.0) {
+                                    formatCurrency(summary.extraIncentives)
+                                } else {
+                                    "إضافة دخل"
+                                },
+                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                                fontWeight = FontWeight.Bold,
+                                color = AsserTheme.colors.gold,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "إضافة دخل إضافي",
+                                tint = AsserTheme.colors.gold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             }
 
-            // Total Available Income Strip (only when extra incentives are present, always crisp zero-reflow row)
+            // Chips listing all additional income entries (name + type + amount)
+            if (summary.incomeEntries.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    summary.incomeEntries.forEach { entry ->
+                        Surface(
+                            onClick = { onEditIncomeClick(entry) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = AsserTheme.colors.gold.copy(alpha = 0.14f),
+                            border = BorderStroke(0.8.dp, AsserTheme.colors.gold.copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${entry.name} (${entry.type})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = formatCurrency(entry.amount),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                                    fontWeight = FontWeight.Bold,
+                                    color = AsserTheme.colors.gold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Total Available Income Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -604,8 +750,63 @@ private fun SummaryHeaderCard(
                 )
             }
 
+            // Paid vs Remaining Strip + Final Report Button
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "المدفوع: ${formatCurrency(summary.totalPaid)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                        color = AsserTheme.colors.surplus,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "المتبقي للسداد: ${formatCurrency(summary.totalRemaining)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                        color = AsserTheme.colors.gold,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { summary.paidProgressFraction },
+                    color = AsserTheme.colors.surplus,
+                    trackColor = AsserTheme.colors.inputBackground,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                )
+            }
+
             // Segmented Proportional Progress Bar
             SegmentedCategoryBar(categories = summary.categories)
+
+            // Final Report Button
+            OutlinedButton(
+                onClick = onOpenFinalReport,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("open_final_report_button"),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, AsserTheme.colors.gold.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AsserTheme.colors.gold)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Assessment,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "عرض التقرير النهائي ومشاركته",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }
@@ -764,6 +965,8 @@ private fun CategoryAccordionCard(
     onEditCategory: () -> Unit,
     onAddSubItemClick: () -> Unit,
     onSubItemAmountChange: (itemId: Long, amount: Double, currentMax: Double) -> Unit,
+    onToggleSubItemPaid: (SubItemEntity) -> Unit,
+    onOpenPaymentDialog: (SubItemEntity) -> Unit,
     onEditSubItem: (SubItemEntity) -> Unit,
     onDeleteSubItem: (SubItemEntity) -> Unit
 ) {
@@ -886,6 +1089,8 @@ private fun CategoryAccordionCard(
                                 onAmountChange = { newAmount ->
                                     onSubItemAmountChange(item.id, newAmount, item.maxSlider)
                                 },
+                                onTogglePaid = { onToggleSubItemPaid(item) },
+                                onOpenPaymentDialog = { onOpenPaymentDialog(item) },
                                 onEdit = { onEditSubItem(item) },
                                 onDelete = { onDeleteSubItem(item) }
                             )
@@ -928,6 +1133,8 @@ private fun SubItemRow(
     item: SubItemEntity,
     accentColor: Color,
     onAmountChange: (Double) -> Unit,
+    onTogglePaid: () -> Unit,
+    onOpenPaymentDialog: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -947,24 +1154,57 @@ private fun SubItemRow(
     }
 
     val effectiveMax = maxOf(item.maxSlider.toFloat(), sliderValue, 500f)
+    val payStatus = item.paymentStatus()
+    val statusColor = when (payStatus) {
+        PaymentStatus.PAID -> AsserTheme.colors.surplus
+        PaymentStatus.PARTIAL -> AsserTheme.colors.gold
+        PaymentStatus.UNPAID -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val checkboxIcon = when (payStatus) {
+        PaymentStatus.PAID -> Icons.Filled.CheckBox
+        PaymentStatus.PARTIAL -> Icons.Filled.IndeterminateCheckBox
+        PaymentStatus.UNPAID -> Icons.Filled.CheckBoxOutlineBlank
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            IconButton(
+                onClick = onTogglePaid,
+                modifier = Modifier.testTag("toggle_paid_${item.id}")
+            ) {
+                Icon(
+                    imageVector = checkboxIcon,
+                    contentDescription = payStatus.labelAr,
+                    tint = statusColor,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (payStatus == PaymentStatus.PAID) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    textDecoration = if (payStatus == PaymentStatus.PAID) {
+                        TextDecoration.LineThrough
+                    } else {
+                        TextDecoration.None
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             IconButton(onClick = onEdit) {
                 Icon(
                     imageVector = Icons.Outlined.Edit,
@@ -979,6 +1219,49 @@ private fun SubItemRow(
                     contentDescription = "حذف ${item.name}",
                     tint = AsserTheme.colors.deficit.copy(alpha = 0.85f),
                     modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // Compact Payment Status & Partial Payment Pill Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Surface(
+                onClick = onOpenPaymentDialog,
+                shape = RoundedCornerShape(10.dp),
+                color = when (payStatus) {
+                    PaymentStatus.PAID -> AsserTheme.colors.surplusBackground
+                    PaymentStatus.PARTIAL -> AsserTheme.colors.gold.copy(alpha = 0.16f)
+                    PaymentStatus.UNPAID -> AsserTheme.colors.inputBackground
+                },
+                border = BorderStroke(
+                    0.8.dp,
+                    when (payStatus) {
+                        PaymentStatus.PAID -> AsserTheme.colors.surplus.copy(alpha = 0.55f)
+                        PaymentStatus.PARTIAL -> AsserTheme.colors.gold.copy(alpha = 0.55f)
+                        PaymentStatus.UNPAID -> AsserTheme.colors.cardBorder
+                    }
+                ),
+                modifier = Modifier.testTag("payment_badge_${item.id}")
+            ) {
+                val badgeText = when (payStatus) {
+                    PaymentStatus.PAID -> "✔️ تم الدفع بالكامل"
+                    PaymentStatus.PARTIAL -> "دفع جزئي • مدفوع ${formatCurrency(item.effectivePaidAmount())} • متبقي ${formatCurrency(item.remainingAmount())}"
+                    PaymentStatus.UNPAID -> "تحديد دفع جزئي / سداد"
+                }
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                    fontWeight = FontWeight.SemiBold,
+                    color = statusColor,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

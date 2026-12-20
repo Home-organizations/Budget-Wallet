@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.ui.theme.CategoryAmberHex
 import com.example.ui.theme.CategoryBlueHex
 import com.example.ui.theme.CategoryCoralHex
@@ -12,11 +14,12 @@ import com.example.ui.theme.CategoryGreenHex
 @Database(
     entities = [
         MonthEntity::class,
+        IncomeEntryEntity::class,
         CategoryEntity::class,
         SubItemEntity::class,
         ChatMessageEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AsserWalletDatabase : RoomDatabase() {
@@ -26,6 +29,38 @@ abstract class AsserWalletDatabase : RoomDatabase() {
         const val DATABASE_NAME = "asser_wallet_local.db"
         const val DEFAULT_MONTH_TITLE = "ديسمبر 2026 (حتى 20 يناير 2027)"
         const val DEFAULT_MONTHLY_INCOME = 20200.0
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sub_items ADD COLUMN paidAmount REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE sub_items ADD COLUMN isMarkedPaid INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `income_entries` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `monthId` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `amount` REAL NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`monthId`) REFERENCES `months`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_income_entries_monthId` ON `income_entries` (`monthId`)")
+
+                // Preserve any existing single extraIncentives value into the new income_entries table.
+                db.execSQL(
+                    """
+                    INSERT INTO income_entries (monthId, name, type, amount, createdAt)
+                    SELECT id, 'حوافز إضافية من العمل', 'حافز', extraIncentives, createdAt
+                    FROM months
+                    WHERE extraIncentives IS NOT NULL AND extraIncentives > 0
+                    """.trimIndent()
+                )
+                db.execSQL("UPDATE months SET extraIncentives = NULL WHERE extraIncentives IS NOT NULL AND extraIncentives > 0")
+            }
+        }
 
         @Volatile
         private var instance: AsserWalletDatabase? = null
@@ -37,7 +72,7 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                     AsserWalletDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { instance = it }
             }

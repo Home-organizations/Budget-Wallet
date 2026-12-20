@@ -214,6 +214,49 @@ class BudgetViewModel(
         }
     }
 
+    fun addIncomeEntry(name: String, type: String, amount: Double) {
+        val monthId = _activeMonthId.value ?: return
+        if (name.isBlank() || amount <= 0.0) return
+        viewModelScope.launch {
+            repository.addIncomeEntry(monthId, name, type, amount)
+            _snackbarMessage.value = "تم إضافة دخل «${name.trim()}»"
+        }
+    }
+
+    fun updateIncomeEntry(entryId: Long, name: String, type: String, amount: Double) {
+        if (name.isBlank() || amount <= 0.0) return
+        viewModelScope.launch {
+            repository.updateIncomeEntry(entryId, name, type, amount)
+            _snackbarMessage.value = "تم تحديث بند الدخل"
+        }
+    }
+
+    fun deleteIncomeEntry(entryId: Long) {
+        viewModelScope.launch {
+            repository.deleteIncomeEntry(entryId)
+            _snackbarMessage.value = "تم حذف بند الدخل"
+        }
+    }
+
+    fun toggleSubItemPaid(itemId: Long) {
+        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Toggle paid status for item #$itemId")
+        viewModelScope.launch {
+            repository.toggleSubItemPaid(itemId)
+        }
+    }
+
+    fun setSubItemPayment(itemId: Long, paidAmount: Double, isMarkedPaid: Boolean) {
+        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Set payment item #$itemId paid=$paidAmount full=$isMarkedPaid")
+        viewModelScope.launch {
+            repository.setSubItemPayment(itemId, paidAmount, isMarkedPaid)
+            _snackbarMessage.value = when {
+                isMarkedPaid -> "تم تسجيل البند: مدفوع بالكامل ✔️"
+                paidAmount > 0.0 -> "تم تسجيل دفع جزئي: ${formatCurrency(paidAmount)}"
+                else -> "تم تحديث حالة البند إلى غير مدفوع"
+            }
+        }
+    }
+
     fun deleteSubItem(itemId: Long) {
         viewModelScope.launch {
             repository.deleteSubItem(itemId)

@@ -44,6 +44,25 @@ interface BudgetDao {
     @Query("DELETE FROM months WHERE id = :monthId")
     suspend fun deleteMonthById(monthId: Long)
 
+    // Additional Income Entries
+    @Query("SELECT * FROM income_entries WHERE monthId = :monthId ORDER BY createdAt ASC, id ASC")
+    fun observeIncomeEntriesForMonth(monthId: Long): Flow<List<IncomeEntryEntity>>
+
+    @Query("SELECT * FROM income_entries WHERE monthId = :monthId ORDER BY createdAt ASC, id ASC")
+    suspend fun getIncomeEntriesForMonth(monthId: Long): List<IncomeEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertIncomeEntry(entry: IncomeEntryEntity): Long
+
+    @Query("UPDATE income_entries SET name = :name, type = :type, amount = :amount WHERE id = :entryId")
+    suspend fun updateIncomeEntry(entryId: Long, name: String, type: String, amount: Double)
+
+    @Query("DELETE FROM income_entries WHERE id = :entryId")
+    suspend fun deleteIncomeEntryById(entryId: Long)
+
+    @Query("DELETE FROM income_entries WHERE monthId = :monthId AND name = :name")
+    suspend fun deleteIncomeEntriesByName(monthId: Long, name: String)
+
     // Categories
     @Query("SELECT * FROM categories WHERE monthId = :monthId ORDER BY sortOrder ASC, id ASC")
     fun observeCategoriesForMonth(monthId: Long): Flow<List<CategoryEntity>>
@@ -99,11 +118,14 @@ interface BudgetDao {
     @Update
     suspend fun updateSubItem(item: SubItemEntity)
 
-    @Query("UPDATE sub_items SET amount = :amount, maxSlider = :maxSlider WHERE id = :itemId")
-    suspend fun updateSubItemAmount(itemId: Long, amount: Double, maxSlider: Double)
+    @Query("UPDATE sub_items SET amount = :amount, maxSlider = :maxSlider, paidAmount = :paidAmount WHERE id = :itemId")
+    suspend fun updateSubItemAmountAndPaid(itemId: Long, amount: Double, maxSlider: Double, paidAmount: Double)
 
-    @Query("UPDATE sub_items SET name = :name, amount = :amount, maxSlider = :maxSlider WHERE id = :itemId")
-    suspend fun updateSubItemDetails(itemId: Long, name: String, amount: Double, maxSlider: Double)
+    @Query("UPDATE sub_items SET name = :name, amount = :amount, maxSlider = :maxSlider, paidAmount = :paidAmount WHERE id = :itemId")
+    suspend fun updateSubItemDetailsAndPaid(itemId: Long, name: String, amount: Double, maxSlider: Double, paidAmount: Double)
+
+    @Query("UPDATE sub_items SET paidAmount = :paidAmount, isMarkedPaid = :isMarkedPaid WHERE id = :itemId")
+    suspend fun updateSubItemPayment(itemId: Long, paidAmount: Double, isMarkedPaid: Boolean)
 
     @Query("DELETE FROM sub_items WHERE id = :itemId")
     suspend fun deleteSubItemById(itemId: Long)

@@ -28,9 +28,10 @@ class BudgetRepository(
             } else {
                 combine(
                     dao.observeCategoriesForMonth(monthId),
-                    dao.observeSubItemsForMonth(monthId)
-                ) { categories, items ->
-                    buildBudgetSummary(month, categories, items)
+                    dao.observeSubItemsForMonth(monthId),
+                    dao.observeIncomeEntriesForMonth(monthId)
+                ) { categories, items, incomeEntries ->
+                    buildBudgetSummary(month, categories, items, incomeEntries)
                 }
             }
         }
@@ -67,13 +68,69 @@ class BudgetRepository(
 
     suspend fun setExtraIncentives(monthId: Long, amount: Double?) = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
-        val safe = amount?.let { max(0.0, it) }
-        dao.updateExtraIncentives(monthId, safe)
+        val label = "حوافز إضافية من العمل"
+        dao.deleteIncomeEntriesByName(monthId, label)
+        dao.updateExtraIncentives(monthId, null)
+        if (amount != null && amount > 0.0) {
+            dao.insertIncomeEntry(
+                IncomeEntryEntity(
+                    monthId = monthId,
+                    name = label,
+                    type = "حافز عمل",
+                    amount = max(0.0, amount)
+                )
+            )
+        }
         DiagnosticLogger.log(
             DiagnosticCategory.DB,
             "Updated extra work incentives",
             System.currentTimeMillis() - start
         )
+    }
+
+    suspend fun addIncomeEntry(
+        monthId: Long,
+        name: String,
+        type: String,
+        amount: Double
+    ): Long = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val safe = max(0.0, amount)
+        val id = dao.insertIncomeEntry(
+            IncomeEntryEntity(
+                monthId = monthId,
+                name = name.trim().ifEmpty { "دخل إضافي" },
+                type = type.trim().ifEmpty { "دخل متنوع" },
+                amount = safe
+            )
+        )
+        DiagnosticLogger.log(
+            DiagnosticCategory.DB,
+            "Added income entry: $name (${formatCurrency(safe)})",
+            System.currentTimeMillis() - start
+        )
+        id
+    }
+
+    suspend fun updateIncomeEntry(
+        entryId: Long,
+        name: String,
+        type: String,
+        amount: Double
+    ) = withContext(Dispatchers.IO) {
+        val safe = max(0.0, amount)
+        dao.updateIncomeEntry(
+            entryId = entryId,
+            name = name.trim().ifEmpty { "دخل إضافي" },
+            type = type.trim().ifEmpty { "دخل متنوع" },
+            amount = safe
+        )
+        DiagnosticLogger.log(DiagnosticCategory.DB, "Updated income entry: $name")
+    }
+
+    suspend fun deleteIncomeEntry(entryId: Long) = withContext(Dispatchers.IO) {
+        dao.deleteIncomeEntryById(entryId)
+        DiagnosticLogger.log(DiagnosticCategory.DB, "Deleted income entry #$entryId")
     }
 
     suspend fun updateMonthTitle(monthId: Long, title: String) = withContext(Dispatchers.IO) {
@@ -223,8 +280,14 @@ class BudgetRepository(
     suspend fun updateSubItemAmount(itemId: Long, amount: Double, currentMax: Double) =
         withContext(Dispatchers.IO) {
             val safeAmount = max(0.0, amount)
+            val existing = dao.getSubItemById(itemId)
             val nextMax = if (safeAmount > currentMax) computeSliderMax(safeAmount, null) else currentMax
-            dao.updateSubItemAmount(itemId, safeAmount, nextMax)
+            val nextPaid = when {
+                existing == null -> 0.0
+                existing.isMarkedPaid -> safeAmount
+                else -> existing.paidAmount.coerceIn(0.0, safeAmount)
+            }
+            dao.updateSubItemAmountAndPaid(itemId, safeAmount, nextMax, nextPaid)
         }
 
     suspend fun updateSubItemDetails(
@@ -235,8 +298,42 @@ class BudgetRepository(
     ) = withContext(Dispatchers.IO) {
         val safeAmount = max(0.0, amount)
         val safeMax = max(max(safeAmount, maxSlider), 100.0)
-        dao.updateSubItemDetails(itemId, name.trim(), safeAmount, safeMax)
+        val existing = dao.getSubItemById(itemId)
+        val nextPaid = when {
+            existing == null -> 0.0
+            existing.isMarkedPaid -> safeAmount
+            else -> existing.paidAmount.coerceIn(0.0, safeAmount)
+        }
+        dao.updateSubItemDetailsAndPaid(itemId, name.trim(), safeAmount, safeMax, nextPaid)
         DiagnosticLogger.log(DiagnosticCategory.DB, "Updated sub-item: $name")
+    }
+
+    suspend fun setSubItemPayment(
+        itemId: Long,
+        paidAmount: Double,
+        isMarkedPaid: Boolean
+    ) = withContext(Dispatchers.IO) {
+        val existing = dao.getSubItemById(itemId) ?: return@withContext
+        val finalPaid = if (isMarkedPaid) {
+            existing.amount
+        } else {
+            paidAmount.coerceIn(0.0, existing.amount)
+        }
+        val finalMarked = isMarkedPaid || (existing.amount > 0.0 && finalPaid >= existing.amount - 0.01)
+        dao.updateSubItemPayment(itemId, if (finalMarked) existing.amount else finalPaid, finalMarked)
+        DiagnosticLogger.log(
+            DiagnosticCategory.DB,
+            "Payment updated for ${existing.name}: paid=${formatCurrency(if (finalMarked) existing.amount else finalPaid)}"
+        )
+    }
+
+    suspend fun toggleSubItemPaid(itemId: Long) = withContext(Dispatchers.IO) {
+        val existing = dao.getSubItemById(itemId) ?: return@withContext
+        if (existing.paymentStatus() == PaymentStatus.PAID) {
+            dao.updateSubItemPayment(itemId, 0.0, false)
+        } else {
+            dao.updateSubItemPayment(itemId, existing.amount, true)
+        }
     }
 
     suspend fun deleteSubItem(itemId: Long) = withContext(Dispatchers.IO) {
@@ -277,7 +374,8 @@ class BudgetRepository(
             val month = dao.getMonthById(monthId) ?: return@withContext null
             val categories = dao.getCategoriesForMonth(monthId)
             val items = dao.getSubItemsForMonth(monthId)
-            buildBudgetSummary(month, categories, items)
+            val incomeEntries = dao.getIncomeEntriesForMonth(monthId)
+            buildBudgetSummary(month, categories, items, incomeEntries)
         }
 
     suspend fun findAndSetSubItemAmount(
@@ -289,7 +387,8 @@ class BudgetRepository(
             ?: return@withContext Result.failure(IllegalArgumentException("لم يتم العثور على بند باسم «$itemName»."))
         val safe = max(0.0, newAmount)
         val nextMax = if (safe > target.maxSlider) computeSliderMax(safe, null) else target.maxSlider
-        dao.updateSubItemAmount(target.id, safe, nextMax)
+        val nextPaid = if (target.isMarkedPaid) safe else target.paidAmount.coerceIn(0.0, safe)
+        dao.updateSubItemAmountAndPaid(target.id, safe, nextMax, nextPaid)
         Result.success("تم تعديل «${target.name}» إلى ${formatCurrency(safe)}")
     }
 
@@ -302,7 +401,8 @@ class BudgetRepository(
             ?: return@withContext Result.failure(IllegalArgumentException("لم يتم العثور على بند باسم «$itemName»."))
         val updated = max(0.0, target.amount + delta)
         val nextMax = if (updated > target.maxSlider) computeSliderMax(updated, null) else target.maxSlider
-        dao.updateSubItemAmount(target.id, updated, nextMax)
+        val nextPaid = if (target.isMarkedPaid) updated else target.paidAmount.coerceIn(0.0, updated)
+        dao.updateSubItemAmountAndPaid(target.id, updated, nextMax, nextPaid)
         val deltaText = if (delta >= 0) "+${formatCurrency(delta)}" else formatCurrency(delta)
         Result.success("تم تعديل «${target.name}» ($deltaText) ليصبح ${formatCurrency(updated)}")
     }
@@ -341,16 +441,29 @@ class BudgetRepository(
         val sb = StringBuilder()
         sb.appendLine("الدورة الشهرية: ${summary.month.title}")
         sb.appendLine("الراتب الأساسي: ${formatCurrency(summary.baseSalary)}")
-        sb.appendLine("حوافز إضافية من العمل: ${if (summary.month.extraIncentives == null) "غير مدخلة (0 ج)" else formatCurrency(summary.extraIncentives)}")
+        if (summary.incomeEntries.isEmpty()) {
+            sb.appendLine("الدخول الإضافية: لا توجد (0 ج)")
+        } else {
+            sb.appendLine("الدخول الإضافية (${formatCurrency(summary.extraIncentives)}):")
+            summary.incomeEntries.forEach { entry ->
+                sb.appendLine("  + ${entry.name} [${entry.type}]: ${formatCurrency(entry.amount)}")
+            }
+        }
         sb.appendLine("إجمالي الدخل المتاح: ${formatCurrency(summary.totalIncome)}")
         sb.appendLine("إجمالي الالتزامات: ${formatCurrency(summary.totalCommitments)}")
+        sb.appendLine("تم دفعه فعلياً: ${formatCurrency(summary.totalPaid)} | المتبقي للسداد: ${formatCurrency(summary.totalRemaining)}")
         val statusLabel = if (summary.isDeficit) "العجز" else "الفائض"
         sb.appendLine("$statusLabel: ${formatCurrency(summary.surplusOrDeficit, showPositiveSign = true)} (${formatPercent(summary.ratioPercent)})")
         sb.appendLine("التفاصيل:")
         summary.categories.forEach { cw ->
-            sb.appendLine("- قسم «${cw.category.name}» (لون ${cw.category.colorHex}) | الإجمالي: ${formatCurrency(cw.totalAmount)} (${formatPercent(cw.sharePercent)})")
+            sb.appendLine("- قسم «${cw.category.name}» (لون ${cw.category.colorHex}) | الإجمالي: ${formatCurrency(cw.totalAmount)} (${formatPercent(cw.sharePercent)}) | مدفوع: ${formatCurrency(cw.paidAmount)} | متبقي: ${formatCurrency(cw.remainingAmount)}")
             cw.items.forEach { item ->
-                sb.appendLine("  * ${item.name}: ${formatCurrency(item.amount)}")
+                val pStatus = when (item.paymentStatus()) {
+                    PaymentStatus.PAID -> "مدفوع بالكامل"
+                    PaymentStatus.PARTIAL -> "دفع جزئي (مدفوع ${formatCurrency(item.effectivePaidAmount())}، متبقي ${formatCurrency(item.remainingAmount())})"
+                    PaymentStatus.UNPAID -> "غير مدفوع"
+                }
+                sb.appendLine("  * ${item.name}: ${formatCurrency(item.amount)} — [$pStatus]")
             }
         }
         return sb.toString()
