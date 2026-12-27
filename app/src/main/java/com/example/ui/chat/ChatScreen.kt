@@ -1,5 +1,6 @@
 package com.example.ui.chat
 
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,14 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.ai.DEFAULT_GEMINI_MODEL
+import com.example.data.ai.ParsedStatementPreview
 import com.example.data.local.BudgetSummary
 import com.example.data.local.ChatMessageEntity
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
 import com.example.ui.viewmodel.ChatSendState
 import com.example.util.formatCurrency
-import com.example.util.formatPercent
 
 @Composable
 fun ChatScreen(
@@ -40,9 +40,13 @@ fun ChatScreen(
     sendState: ChatSendState,
     onSendMessage: (String) -> Unit,
     onClearHistory: () -> Unit,
-    hasGeminiApiKey: Boolean,
-    geminiModel: String = DEFAULT_GEMINI_MODEL,
-    onOpenSettings: () -> Unit = {},
+    isFirebaseReady: Boolean = true,
+    fallbackNotice: String? = null,
+    onDismissFallbackNotice: () -> Unit = {},
+    pendingPreviews: List<ParsedStatementPreview> = emptyList(),
+    onAttachFile: (uri: Uri, mimeType: String, fileName: String) -> Unit = { _, _, _ -> },
+    onApplyPreview: (ParsedStatementPreview) -> Unit = {},
+    onDismissPreview: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -50,7 +54,7 @@ fun ChatScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Header + Live Mini Status
+        // Header + Dual-Balance Live Mini Status
         Surface(
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, AsserTheme.colors.cardBorder),
@@ -82,18 +86,14 @@ fun ChatScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (hasGeminiApiKey) {
-                                    "متصل مباشرة عبر Gemini API ($geminiModel)"
-                                } else {
-                                    "تحكم مباشر في الأرقام والبنود داخل قاعدة الجهاز"
-                                },
+                                text = "مصدر الحقيقة: Kotlin/Room • يدعم تحليل كشوف NBE",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    if (messages.isNotEmpty()) {
+                    if (messages.isNotEmpty() || pendingPreviews.isNotEmpty()) {
                         IconButton(
                             onClick = onClearHistory,
                             modifier = Modifier.testTag("clear_chat_button")
@@ -108,7 +108,8 @@ fun ChatScreen(
                 }
 
                 if (summary != null) {
-                    val statusColor = if (summary.isDeficit) AsserTheme.colors.deficit else AsserTheme.colors.surplus
+                    val expectedColor = if (summary.isDeficit) AsserTheme.colors.deficit else AsserTheme.colors.surplus
+                    val cashColor = if (summary.isCashDeficit) AsserTheme.colors.deficit else MaterialTheme.colorScheme.primary
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = AsserTheme.colors.inputBackground,
@@ -121,22 +122,32 @@ fun ChatScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "الدخل: ${formatCurrency(summary.totalIncome)}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "الالتزامات: ${formatCurrency(summary.totalCommitments)}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "${if (summary.isDeficit) "عجز" else "فائض"}: ${formatCurrency(summary.surplusOrDeficit, showPositiveSign = true)} (${formatPercent(summary.ratioPercent)})",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
-                                fontWeight = FontWeight.Bold,
-                                color = statusColor
-                            )
+                            Column {
+                                Text(
+                                    text = "الوضع المتوقع",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = formatCurrency(summary.expectedBalance, showPositiveSign = true),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = TABULAR_NUMS),
+                                    fontWeight = FontWeight.Bold,
+                                    color = expectedColor
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "الوضع الفعلي الكاش",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = formatCurrency(summary.actualCashBalance, showPositiveSign = true),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = TABULAR_NUMS),
+                                    fontWeight = FontWeight.Bold,
+                                    color = cashColor
+                                )
+                            }
                         }
                     }
                 }
@@ -147,8 +158,13 @@ fun ChatScreen(
             messages = messages,
             sendState = sendState,
             onSendMessage = onSendMessage,
-            hasGeminiApiKey = hasGeminiApiKey,
-            onOpenSettings = onOpenSettings,
+            isFirebaseReady = isFirebaseReady,
+            fallbackNotice = fallbackNotice,
+            onDismissFallbackNotice = onDismissFallbackNotice,
+            pendingPreviews = pendingPreviews,
+            onAttachFile = onAttachFile,
+            onApplyPreview = onApplyPreview,
+            onDismissPreview = onDismissPreview,
             modifier = Modifier.weight(1f)
         )
     }

@@ -25,11 +25,16 @@ class PreferencesRepository(private val context: Context) {
         val LOCAL_AVATAR_PATH = stringPreferencesKey("local_avatar_path")
         val AVATAR_UPDATED_AT = longPreferencesKey("avatar_updated_at")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val IS_GUEST_MODE = booleanPreferencesKey("is_guest_mode")
     }
 
     // Default theme is Dark Emerald & Navy as requested by the user.
     val isDarkTheme: Flow<Boolean> = context.asserPrefsDataStore.data.map { prefs ->
         prefs[Keys.DARK_THEME] ?: true
+    }
+
+    val isGuestMode: Flow<Boolean> = context.asserPrefsDataStore.data.map { prefs ->
+        prefs[Keys.IS_GUEST_MODE] ?: false
     }
 
     val activeMonthId: Flow<Long?> = context.asserPrefsDataStore.data.map { prefs ->
@@ -59,6 +64,12 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setDarkTheme(isDark: Boolean) {
         context.asserPrefsDataStore.edit { prefs ->
             prefs[Keys.DARK_THEME] = isDark
+        }
+    }
+
+    suspend fun setGuestMode(isGuest: Boolean) {
+        context.asserPrefsDataStore.edit { prefs ->
+            prefs[Keys.IS_GUEST_MODE] = isGuest
         }
     }
 

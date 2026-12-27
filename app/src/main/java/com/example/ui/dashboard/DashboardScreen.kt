@@ -25,13 +25,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,25 +37,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.IndeterminateCheckBox
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Assessment
-import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.WorkOutline
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,13 +68,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import java.io.File
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -96,106 +86,83 @@ import coil.compose.AsyncImage
 import com.example.data.local.BudgetSummary
 import com.example.data.local.CategoryEntity
 import com.example.data.local.CategoryWithItems
-import com.example.data.local.ExpenseRecurrence
 import com.example.data.local.IncomeEntryEntity
 import com.example.data.local.MonthEntity
 import com.example.data.local.PaymentStatus
 import com.example.data.local.SubItemEntity
+import com.example.data.local.SubItemSpec
 import com.example.data.local.effectivePaidAmount
+import com.example.data.local.installmentDisplayLabel
 import com.example.data.local.paymentStatus
-import com.example.data.local.recurrence
 import com.example.data.local.remainingAmount
-import com.example.diagnostics.DiagnosticCategory
-import com.example.diagnostics.DiagnosticLogger
 import com.example.ui.diagnostics.BugQuickButton
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
-import com.example.util.ARABIC_MONTH_NAMES
 import com.example.util.CURRENCY_SYMBOL
-import com.example.util.currentYearMonth
 import com.example.util.formatCurrency
 import com.example.util.formatPercent
 import com.example.util.formatPlainNumberForInput
-import com.example.util.formatShortArabicDate
-import com.example.util.formatTodayArabicFull
-import com.example.util.formatYearMonth
-import com.example.util.isDueSoon
-import com.example.util.isOverdueDate
-import com.example.util.monthTitleAr
 import com.example.util.parseHexColor
 import com.example.util.parseLocalizedDouble
-import com.example.util.parseYearMonth
-import com.example.util.shiftYearMonth
-import com.example.util.startOfTodayMillis
 import kotlin.math.roundToLong
 
 @Composable
 fun DashboardScreen(
     userName: String,
     userAvatarUrl: String?,
-    localAvatarPath: String = "",
-    avatarUpdatedAt: Long = 0L,
-    onPickAvatarUri: (android.net.Uri) -> Unit = {},
-    onRemoveAvatar: () -> Unit = {},
     summary: BudgetSummary?,
     allMonths: List<MonthEntity>,
-    monthsByYearMonth: Map<String, MonthEntity> = emptyMap(),
-    selectedYear: Int = parseYearMonth(currentYearMonth()).first,
-    selectedYearMonth: String = currentYearMonth(),
     isDarkTheme: Boolean,
+    isFirebaseReady: Boolean = true,
     crashCount: Int = 0,
     onOpenFaultPanel: () -> Unit = {},
     onEditProfileClick: () -> Unit = {},
     onToggleDarkTheme: (Boolean) -> Unit,
-    onSelectYear: (Int) -> Unit = {},
-    onSelectYearMonth: (String) -> Unit = {},
     onSelectMonth: (Long) -> Unit,
-    onCreateEmptyForYearMonth: (String) -> Unit = {},
-    onCloneIntoYearMonth: (String) -> Unit = {},
-    onCloseMonthAndRollover: (monthId: Long, cloneToNext: Boolean) -> Unit = { _, _ -> },
-    onReopenMonth: (Long) -> Unit = {},
     onCreateMonth: (title: String, baseSalary: Double, cloneCurrent: Boolean) -> Unit,
     onBaseSalaryChange: (Double) -> Unit,
-    onSalaryReceiptChange: (received: Boolean, dateMillis: Long?) -> Unit = { _, _ -> },
+    onBaseSalaryCommitNow: (Double) -> Unit = onBaseSalaryChange,
     onExtraIncentivesChange: (Double?) -> Unit,
-    onAddIncomeEntry: (name: String, type: String, amount: Double, isReceived: Boolean, receivedDate: Long?) -> Unit = { _, _, _, _, _ -> },
-    onUpdateIncomeEntry: (id: Long, name: String, type: String, amount: Double, isReceived: Boolean?, receivedDate: Long?) -> Unit = { _, _, _, _, _, _ -> },
-    onIncomeEntryReceiptChange: (id: Long, isReceived: Boolean, receivedDate: Long?) -> Unit = { _, _, _ -> },
+    onAddIncomeEntry: (name: String, type: String, amount: Double, isReceived: Boolean) -> Unit = { _, _, _, _ -> },
+    onUpdateIncomeEntry: (id: Long, name: String, type: String, amount: Double, isReceived: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onToggleIncomeReceived: (id: Long, isReceived: Boolean) -> Unit = { _, _ -> },
     onDeleteIncomeEntry: (Long) -> Unit = {},
     onToggleSubItemPaid: (Long) -> Unit = {},
-    onSetSubItemPayment: (itemId: Long, paidAmount: Double, isMarkedPaid: Boolean, paidDate: Long?) -> Unit = { _, _, _, _ -> },
-    onUpdateSubItemDueDate: (itemId: Long, dueDate: Long?) -> Unit = { _, _ -> },
+    onSetSubItemPayment: (itemId: Long, paidAmount: Double, isMarkedPaid: Boolean) -> Unit = { _, _, _ -> },
     onToggleCategoryExpanded: (Long, Boolean) -> Unit,
     onAddCategory: (name: String, colorHex: String) -> Unit,
     onUpdateCategory: (id: Long, name: String, colorHex: String) -> Unit,
     onDeleteCategory: (Long) -> Unit,
-    onAddSubItem: (categoryId: Long, name: String, amount: Double, maxSlider: Double?, dueDate: Long?, recurrenceMonths: Int) -> Unit,
-    onUpdateSubItemAmount: (itemId: Long, amount: Double, currentMax: Double) -> Unit,
-    onUpdateSubItemDetails: (itemId: Long, name: String, amount: Double, maxSlider: Double, dueDate: Long?, recurrenceMonths: Int) -> Unit,
+    onAddSubItem: (categoryId: Long, spec: SubItemSpec) -> Unit,
+    onUpdateSubItemAmountDebounced: (itemId: Long, amount: Double, currentMax: Double) -> Unit,
+    onCommitSubItemAmountNow: (itemId: Long, amount: Double, currentMax: Double) -> Unit = onUpdateSubItemAmountDebounced,
+    onUpdateSubItemDetails: (itemId: Long, spec: SubItemSpec, applyToFutureMonths: Boolean) -> Unit,
     onDeleteSubItem: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showMonthPicker by remember { mutableStateOf(false) }
     var showCreateMonthDialog by remember { mutableStateOf(false) }
-    var showCloseMonthDialog by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
     var showFinalReportSheet by remember { mutableStateOf(false) }
     var showAddIncomeDialog by remember { mutableStateOf(false) }
-    var showSalaryDatePicker by remember { mutableStateOf(false) }
-    var showAvatarActionsDialog by remember { mutableStateOf(false) }
-    var incomeDatePickerTarget by remember { mutableStateOf<IncomeEntryEntity?>(null) }
-    var dueDatePickerTarget by remember { mutableStateOf<SubItemEntity?>(null) }
     var editingIncomeEntry by remember { mutableStateOf<IncomeEntryEntity?>(null) }
     var paymentEditingItem by remember { mutableStateOf<SubItemEntity?>(null) }
     var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
     var addingItemForCategory by remember { mutableStateOf<CategoryEntity?>(null) }
     var editingItemPair by remember { mutableStateOf<Pair<CategoryEntity, SubItemEntity>?>(null) }
 
-    val realCurrentYm = remember { currentYearMonth() }
-    val todayLabel = remember { formatTodayArabicFull() }
-    val launchAvatarPicker = rememberAvatarPickerLauncher(onImagePicked = onPickAvatarUri)
-    val hasCustomAvatar = remember(localAvatarPath, avatarUpdatedAt) {
-        localAvatarPath.isNotBlank() && File(localAvatarPath).let { it.exists() && it.length() > 0L }
+    if (summary == null) {
+        Box(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "جاري تجهيز الميزانية...",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        return
     }
 
     LazyColumn(
@@ -214,200 +181,101 @@ fun DashboardScreen(
         item(key = "header_user") {
             DashboardTopBar(
                 userName = userName,
-                localAvatarPath = localAvatarPath,
-                avatarUpdatedAt = avatarUpdatedAt,
+                userAvatarUrl = userAvatarUrl,
                 isDarkTheme = isDarkTheme,
+                isFirebaseReady = isFirebaseReady,
                 crashCount = crashCount,
-                onAvatarClick = {
-                    DiagnosticLogger.log(DiagnosticCategory.CLICK, "Header avatar tapped (hasCustom=$hasCustomAvatar)")
-                    if (hasCustomAvatar) {
-                        showAvatarActionsDialog = true
-                    } else {
-                        launchAvatarPicker()
-                    }
-                },
                 onOpenFaultPanel = onOpenFaultPanel,
                 onEditProfileClick = onEditProfileClick,
                 onToggleTheme = { onToggleDarkTheme(!isDarkTheme) }
             )
         }
 
-        // 1b. Live Today Header + Year Switcher + 12-Month Calendar Tabs
-        item(key = "calendar_bar") {
-            CalendarHeaderAndMonthTabs(
-                todayLabel = todayLabel,
-                selectedYear = selectedYear,
-                selectedYearMonth = selectedYearMonth,
-                realCurrentYearMonth = realCurrentYm,
-                monthsByYearMonth = monthsByYearMonth,
-                onSelectYear = onSelectYear,
-                onSelectYearMonth = onSelectYearMonth
+        // 2. Top Summary Card (Live 3-column metrics + Dual Income fields + Segmented Bar)
+        item(key = "summary_card") {
+            SummaryHeaderCard(
+                summary = summary,
+                onMonthPillClick = { showMonthPicker = true },
+                onBaseSalaryChange = onBaseSalaryChange,
+                onBaseSalaryCommitNow = onBaseSalaryCommitNow,
+                onAddIncomeClick = { showAddIncomeDialog = true },
+                onEditIncomeClick = { entry -> editingIncomeEntry = entry },
+                onOpenFinalReport = { showFinalReportSheet = true }
             )
         }
 
-        if (summary == null) {
-            item(key = "empty_month_card") {
-                EmptyMonthPromptCard(
-                    targetYearMonth = selectedYearMonth,
-                    hasAnySourceMonth = allMonths.isNotEmpty(),
-                    onCloneFromCurrent = { onCloneIntoYearMonth(selectedYearMonth) },
-                    onStartEmpty = { onCreateEmptyForYearMonth(selectedYearMonth) }
+        // 3. Section header
+        item(key = "categories_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "تفصيل بنود الصرف",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${summary.paidItemsCount}/${summary.totalItemsCount} مدفوع",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                    color = AsserTheme.colors.surplus,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
-        } else {
-            // Closed Month Notice Banner (with Reopen option)
-            if (summary.month.isClosed) {
-                item(key = "closed_month_banner") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = AsserTheme.colors.gold.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, AsserTheme.colors.gold.copy(alpha = 0.5f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Lock,
-                                contentDescription = null,
-                                tint = AsserTheme.colors.gold,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "هذا الشهر مقفل ومؤرشف",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AsserTheme.colors.gold
-                                )
-                                val closedDateStr = summary.month.closedAt?.let { formatShortArabicDate(it) }
-                                if (closedDateStr != null) {
-                                    Text(
-                                        text = "تم الإقفال في $closedDateStr",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            TextButton(onClick = { onReopenMonth(summary.month.id) }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.LockOpen,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("إعادة فتح")
-                            }
-                        }
-                    }
-                }
-            }
+        }
 
-            // 2. Top Summary Card (Live 3-column metrics + Dual Income fields + Receipt checkboxes)
-            item(key = "summary_card") {
-                SummaryHeaderCard(
-                    summary = summary,
-                    onMonthPillClick = { showMonthPicker = true },
-                    onBaseSalaryChange = onBaseSalaryChange,
-                    onSalaryReceiptToggle = { checked ->
-                        onSalaryReceiptChange(
-                            checked,
-                            if (checked) (summary.month.salaryReceivedDate ?: startOfTodayMillis()) else null
-                        )
-                    },
-                    onOpenSalaryDatePicker = { showSalaryDatePicker = true },
-                    onAddIncomeClick = { showAddIncomeDialog = true },
-                    onIncomeReceiptToggle = { entry, checked ->
-                        onIncomeEntryReceiptChange(
-                            entry.id,
-                            checked,
-                            if (checked) (entry.receivedDate ?: startOfTodayMillis()) else null
-                        )
-                    },
-                    onOpenIncomeDatePicker = { entry -> incomeDatePickerTarget = entry },
-                    onEditIncomeClick = { entry -> editingIncomeEntry = entry },
-                    onOpenFinalReport = { showFinalReportSheet = true },
-                    onOpenCloseMonthDialog = { showCloseMonthDialog = true }
+        // 4. Expandable Categories & Sub-Items
+        items(
+            items = summary.categories,
+            key = { it.category.id }
+        ) { categoryWithItems ->
+            CategoryAccordionCard(
+                data = categoryWithItems,
+                onToggleExpand = {
+                    onToggleCategoryExpanded(
+                        categoryWithItems.category.id,
+                        !categoryWithItems.category.isExpanded
+                    )
+                },
+                onEditCategory = { editingCategory = categoryWithItems.category },
+                onAddSubItemClick = { addingItemForCategory = categoryWithItems.category },
+                onSubItemAmountDebounced = onUpdateSubItemAmountDebounced,
+                onSubItemAmountCommitNow = onCommitSubItemAmountNow,
+                onToggleSubItemPaid = { item -> onToggleSubItemPaid(item.id) },
+                onOpenPaymentDialog = { item -> paymentEditingItem = item },
+                onEditSubItem = { item -> editingItemPair = categoryWithItems.category to item },
+                onDeleteSubItem = { item -> onDeleteSubItem(item.id) }
+            )
+        }
+
+        // 5. Add new main category button
+        item(key = "add_category_btn") {
+            OutlinedButton(
+                onClick = { showAddCategoryDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("add_category_button"),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.primary
                 )
-            }
-
-            // 3. Section header
-            item(key = "categories_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "تفصيل بنود الصرف",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${summary.paidItemsCount}/${summary.totalItemsCount} مدفوع",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_NUMS),
-                        color = AsserTheme.colors.surplus,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            // 4. Expandable Categories & Sub-Items
-            items(
-                items = summary.categories,
-                key = { it.category.id }
-            ) { categoryWithItems ->
-                CategoryAccordionCard(
-                    data = categoryWithItems,
-                    onToggleExpand = {
-                        onToggleCategoryExpanded(
-                            categoryWithItems.category.id,
-                            !categoryWithItems.category.isExpanded
-                        )
-                    },
-                    onEditCategory = { editingCategory = categoryWithItems.category },
-                    onAddSubItemClick = { addingItemForCategory = categoryWithItems.category },
-                    onSubItemAmountChange = onUpdateSubItemAmount,
-                    onToggleSubItemPaid = { item -> onToggleSubItemPaid(item.id) },
-                    onOpenPaymentDialog = { item -> paymentEditingItem = item },
-                    onOpenDueDatePicker = { item -> dueDatePickerTarget = item },
-                    onEditSubItem = { item -> editingItemPair = categoryWithItems.category to item },
-                    onDeleteSubItem = { item -> onDeleteSubItem(item.id) }
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
                 )
-            }
-
-            // 5. Add new main category button
-            item(key = "add_category_btn") {
-                OutlinedButton(
-                    onClick = { showAddCategoryDialog = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .testTag("add_category_button"),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.primary
-                    )
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "إضافة قسم رئيسي جديد",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "إضافة قسم رئيسي جديد",
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
         }
     }
@@ -415,7 +283,7 @@ fun DashboardScreen(
     if (showMonthPicker) {
         MonthPickerDialog(
             months = allMonths,
-            activeMonthId = summary?.month?.id,
+            activeMonthId = summary.month.id,
             onSelect = onSelectMonth,
             onAddNew = { showCreateMonthDialog = true },
             onDismiss = { showMonthPicker = false }
@@ -424,62 +292,11 @@ fun DashboardScreen(
 
     if (showCreateMonthDialog) {
         CreateMonthDialog(
-            currentMonth = summary?.month,
+            currentMonth = summary.month,
             onDismiss = { showCreateMonthDialog = false },
             onCreate = { title, salary, clone ->
                 showCreateMonthDialog = false
                 onCreateMonth(title, salary, clone)
-            }
-        )
-    }
-
-    if (showCloseMonthDialog && summary != null) {
-        val nextYm = shiftYearMonth(summary.month.yearMonth, 1)
-        AlertDialog(
-            onDismissRequest = { showCloseMonthDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    text = "إقفال شهر ${summary.month.title}",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(
-                    text = "سيتم حفظ أرقام هذا الشهر كسجل مؤرشف (🔒) مع إمكانية إعادة الفتح لاحقاً. هل تريد ترحيل البنود إلى ${monthTitleAr(nextYm)} تلقائياً (مع تصفير حالة السداد والاستلام وترحيل تواريخ الاستحقاق)؟",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Close month dialog -> close & rollover")
-                        showCloseMonthDialog = false
-                        onCloseMonthAndRollover(summary.month.id, true)
-                    }
-                ) {
-                    Text("إقفال وترحيل")
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = {
-                            DiagnosticLogger.log(DiagnosticCategory.CLICK, "Close month dialog -> close only")
-                            showCloseMonthDialog = false
-                            onCloseMonthAndRollover(summary.month.id, false)
-                        }
-                    ) {
-                        Text("إقفال فقط")
-                    }
-                    TextButton(onClick = {
-                        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Close month dialog -> cancel")
-                        showCloseMonthDialog = false
-                    }) {
-                        Text("إلغاء")
-                    }
-                }
             }
         )
     }
@@ -513,11 +330,12 @@ fun DashboardScreen(
     addingItemForCategory?.let { category ->
         SubItemEditorDialog(
             categoryName = category.name,
+            activeYearMonth = summary.month.yearMonth,
             existingItem = null,
             onDismiss = { addingItemForCategory = null },
-            onSave = { name, amount, maxSlider, dueDate, recurrenceMonths ->
+            onSave = { spec, _ ->
                 addingItemForCategory = null
-                onAddSubItem(category.id, name, amount, maxSlider, dueDate, recurrenceMonths)
+                onAddSubItem(category.id, spec)
             }
         )
     }
@@ -525,11 +343,12 @@ fun DashboardScreen(
     editingItemPair?.let { (category, item) ->
         SubItemEditorDialog(
             categoryName = category.name,
+            activeYearMonth = summary.month.yearMonth,
             existingItem = item,
             onDismiss = { editingItemPair = null },
-            onSave = { name, amount, maxSlider, dueDate, recurrenceMonths ->
+            onSave = { spec, applyToFuture ->
                 editingItemPair = null
-                onUpdateSubItemDetails(item.id, name, amount, maxSlider ?: item.maxSlider, dueDate, recurrenceMonths)
+                onUpdateSubItemDetails(item.id, spec, applyToFuture)
             }
         )
     }
@@ -538,9 +357,9 @@ fun DashboardScreen(
         IncomeEntryDialog(
             existingEntry = null,
             onDismiss = { showAddIncomeDialog = false },
-            onSave = { name, type, amount, isReceived, receivedDate ->
+            onSave = { name, type, amount, isReceived ->
                 showAddIncomeDialog = false
-                onAddIncomeEntry(name, type, amount, isReceived, receivedDate)
+                onAddIncomeEntry(name, type, amount, isReceived)
             }
         )
     }
@@ -549,9 +368,9 @@ fun DashboardScreen(
         IncomeEntryDialog(
             existingEntry = entry,
             onDismiss = { editingIncomeEntry = null },
-            onSave = { name, type, amount, isReceived, receivedDate ->
+            onSave = { name, type, amount, isReceived ->
                 editingIncomeEntry = null
-                onUpdateIncomeEntry(entry.id, name, type, amount, isReceived, receivedDate)
+                onUpdateIncomeEntry(entry.id, name, type, amount, isReceived)
             },
             onDelete = {
                 editingIncomeEntry = null
@@ -560,108 +379,20 @@ fun DashboardScreen(
         )
     }
 
-    if (showSalaryDatePicker && summary != null) {
-        ArabicDatePickerModal(
-            initialLocalDateMillis = summary.month.salaryReceivedDate ?: startOfTodayMillis(),
-            onDateSelected = { picked -> onSalaryReceiptChange(true, picked) },
-            onDismiss = { showSalaryDatePicker = false },
-            onClearDate = { onSalaryReceiptChange(false, null) }
-        )
-    }
-
-    incomeDatePickerTarget?.let { entry ->
-        ArabicDatePickerModal(
-            initialLocalDateMillis = entry.receivedDate ?: startOfTodayMillis(),
-            onDateSelected = { picked -> onIncomeEntryReceiptChange(entry.id, true, picked) },
-            onDismiss = { incomeDatePickerTarget = null },
-            onClearDate = { onIncomeEntryReceiptChange(entry.id, false, null) }
-        )
-    }
-
-    dueDatePickerTarget?.let { item ->
-        ArabicDatePickerModal(
-            initialLocalDateMillis = item.dueDate,
-            onDateSelected = { picked -> onUpdateSubItemDueDate(item.id, picked) },
-            onDismiss = { dueDatePickerTarget = null },
-            onClearDate = { onUpdateSubItemDueDate(item.id, null) }
-        )
-    }
-
     paymentEditingItem?.let { item ->
         PaymentStatusDialog(
             item = item,
             onDismiss = { paymentEditingItem = null },
-            onSave = { paidAmount, isMarkedPaid, paidDate ->
+            onSave = { paidAmount, isMarkedPaid ->
                 paymentEditingItem = null
-                onSetSubItemPayment(item.id, paidAmount, isMarkedPaid, paidDate)
+                onSetSubItemPayment(item.id, paidAmount, isMarkedPaid)
             }
         )
     }
 
-    if (showAvatarActionsDialog) {
-        AlertDialog(
-            onDismissRequest = { showAvatarActionsDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = {
-                Text(
-                    text = "الصورة الشخصية",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            DiagnosticLogger.log(DiagnosticCategory.CLICK, "Avatar dialog -> change photo")
-                            showAvatarActionsDialog = false
-                            launchAvatarPicker()
-                        },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PhotoCamera,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("تغيير الصورة الشخصية")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            DiagnosticLogger.log(DiagnosticCategory.CLICK, "Avatar dialog -> remove photo")
-                            showAvatarActionsDialog = false
-                            onRemoveAvatar()
-                        },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AsserTheme.colors.deficit),
-                        border = BorderStroke(1.dp, AsserTheme.colors.deficit.copy(alpha = 0.5f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("حذف الصورة (العودة للحرف)")
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showAvatarActionsDialog = false }) {
-                    Text("إلغاء")
-                }
-            }
-        )
-    }
-
-    if (showFinalReportSheet && summary != null) {
+    if (showFinalReportSheet) {
         FinalReportSheet(
             summary = summary,
-            userAvatarPath = localAvatarPath,
             onDismiss = { showFinalReportSheet = false },
             onEditItemPayment = { item ->
                 paymentEditingItem = item
@@ -671,255 +402,12 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun CalendarHeaderAndMonthTabs(
-    todayLabel: String,
-    selectedYear: Int,
-    selectedYearMonth: String,
-    realCurrentYearMonth: String,
-    monthsByYearMonth: Map<String, MonthEntity>,
-    onSelectYear: (Int) -> Unit,
-    onSelectYearMonth: (String) -> Unit
-) {
-    val listState = rememberLazyListState()
-    val (_, selectedMonthNum) = parseYearMonth(selectedYearMonth)
-
-    LaunchedEffect(selectedYear, selectedMonthNum) {
-        val targetIndex = (selectedMonthNum - 1).coerceIn(0, 11)
-        listState.animateScrollToItem(targetIndex)
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Today full Arabic date + Compact Year Switcher
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CalendarToday,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = todayLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(99.dp),
-                color = AsserTheme.colors.inputBackground,
-                border = BorderStroke(1.dp, AsserTheme.colors.cardBorder)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    IconButton(
-                        onClick = { onSelectYear(selectedYear - 1) },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ChevronRight,
-                            contentDescription = "السنة السابقة",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Text(
-                        text = selectedYear.toString(),
-                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = TABULAR_NUMS),
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                    IconButton(
-                        onClick = { onSelectYear(selectedYear + 1) },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ChevronLeft,
-                            contentDescription = "السنة التالية",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Scrollable 12-Month Horizontal Tab Bar (RTL Arabic)
-        LazyRow(
-            state = listState,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 2.dp)
-        ) {
-            itemsIndexed(ARABIC_MONTH_NAMES) { index, monthLabel ->
-                val mNum = index + 1
-                val ym = formatYearMonth(selectedYear, mNum)
-                val isSelected = ym == selectedYearMonth
-                val isRealCurrent = ym == realCurrentYearMonth
-                val monthRecord = monthsByYearMonth[ym]
-                val hasData = monthRecord != null
-                val isClosed = monthRecord?.isClosed == true
-
-                Surface(
-                    onClick = { onSelectYearMonth(ym) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = when {
-                        isSelected -> MaterialTheme.colorScheme.primary
-                        isRealCurrent -> MaterialTheme.colorScheme.primaryContainer
-                        else -> MaterialTheme.colorScheme.surface
-                    },
-                    border = BorderStroke(
-                        width = if (isSelected || isRealCurrent) 1.5.dp else 1.dp,
-                        color = when {
-                            isSelected -> MaterialTheme.colorScheme.primary
-                            isRealCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                            else -> AsserTheme.colors.cardBorder
-                        }
-                    ),
-                    modifier = Modifier.testTag("month_tab_$ym")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (isClosed) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Lock,
-                                    contentDescription = "مقفل",
-                                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else AsserTheme.colors.gold,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            } else if (hasData) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isSelected) MaterialTheme.colorScheme.onPrimary
-                                            else AsserTheme.colors.surplus
-                                        )
-                                )
-                            }
-                            Text(
-                                text = monthLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (isSelected || isRealCurrent) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        }
-                        if (isRealCurrent) {
-                            Text(
-                                text = "الشهر الحالي",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f)
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyMonthPromptCard(
-    targetYearMonth: String,
-    hasAnySourceMonth: Boolean,
-    onCloneFromCurrent: () -> Unit,
-    onStartEmpty: () -> Unit
-) {
-    val title = monthTitleAr(targetYearMonth)
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, AsserTheme.colors.cardBorder)
-    ) {
-        Column(
-            modifier = Modifier.padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.CalendarToday,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(36.dp)
-            )
-            Text(
-                text = "لا توجد ميزانية مسجلة لشهر $title",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = "يمكنك نسخ الراتب والحوافز والأقسام والبنود من الشهر الحالي (مع تصفير حالة الاستلام والسداد وترحيل تواريخ الاستحقاق)، أو بدء شهر فارغ.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            if (hasAnySourceMonth) {
-                Button(
-                    onClick = onCloneFromCurrent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("clone_into_month_button"),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("إنشاء ميزانية $title بنسخ بنود الشهر الحالي")
-                }
-            }
-            OutlinedButton(
-                onClick = onStartEmpty,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("start_empty_month_button"),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text("بدء شهر فارغ")
-            }
-        }
-    }
-}
-
-@Composable
 private fun DashboardTopBar(
     userName: String,
-    localAvatarPath: String,
-    avatarUpdatedAt: Long,
+    userAvatarUrl: String?,
     isDarkTheme: Boolean,
+    isFirebaseReady: Boolean,
     crashCount: Int,
-    onAvatarClick: () -> Unit,
     onOpenFaultPanel: () -> Unit,
     onEditProfileClick: () -> Unit,
     onToggleTheme: () -> Unit
@@ -936,37 +424,60 @@ private fun DashboardTopBar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClick = onEditProfileClick)
                 .padding(vertical = 2.dp)
         ) {
-            ProfileAvatarCircle(
-                userName = userName,
-                avatarPath = localAvatarPath,
-                avatarUpdatedAt = avatarUpdatedAt,
-                size = 44.dp,
-                borderWidth = 1.5.dp,
-                showStatusDot = true,
-                onClick = onAvatarClick,
-                modifier = Modifier.testTag("header_profile_avatar")
-            )
+            Box {
+                if (!userAvatarUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = userAvatarUrl,
+                        contentDescription = "صورة حساب المستخدم",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                    )
+                } else {
+                    Surface(
+                        modifier = Modifier.size(44.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = userName.take(1).ifBlank { "أ" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .align(Alignment.BottomStart)
+                        .clip(CircleShape)
+                        .background(if (isFirebaseReady) AsserTheme.colors.surplus else AsserTheme.colors.gold)
+                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                )
+            }
 
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onEditProfileClick)
-                    .padding(vertical = 2.dp, horizontal = 4.dp)
-            ) {
+            Column {
                 Text(
-                    text = userName.ifBlank { "مستخدم محلي" },
+                    text = userName.ifBlank { if (isFirebaseReady) "حساب Google" else "مستخدم محلي" },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "AsserWallet • محلي 100%",
+                    text = if (isFirebaseReady) "AsserWallet • متصل وحفظ محلي" else "AsserWallet • وضع محلي",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = if (isFirebaseReady) MaterialTheme.colorScheme.primary else AsserTheme.colors.gold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1002,14 +513,10 @@ private fun SummaryHeaderCard(
     summary: BudgetSummary,
     onMonthPillClick: () -> Unit,
     onBaseSalaryChange: (Double) -> Unit,
-    onSalaryReceiptToggle: (Boolean) -> Unit,
-    onOpenSalaryDatePicker: () -> Unit,
+    onBaseSalaryCommitNow: (Double) -> Unit,
     onAddIncomeClick: () -> Unit,
-    onIncomeReceiptToggle: (IncomeEntryEntity, Boolean) -> Unit,
-    onOpenIncomeDatePicker: (IncomeEntryEntity) -> Unit,
     onEditIncomeClick: (IncomeEntryEntity) -> Unit,
-    onOpenFinalReport: () -> Unit,
-    onOpenCloseMonthDialog: () -> Unit
+    onOpenFinalReport: () -> Unit
 ) {
     // Keep editable input strings locally so cursor & typing never jump during recomposition.
     var salaryText by remember(summary.month.id) {
@@ -1120,6 +627,85 @@ private fun SummaryHeaderCard(
                 )
             }
 
+            // Dual-Balance Clarity Tiles: Expected vs Actual Cash Balance
+            val cashStatusColor = if (summary.isCashDeficit) AsserTheme.colors.deficit else MaterialTheme.colorScheme.primary
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("expected_balance_tile"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (summary.isDeficit) AsserTheme.colors.deficitBackground else AsserTheme.colors.surplusBackground,
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "الوضع المتوقع",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = formatCurrency(summary.expectedBalance, showPositiveSign = true),
+                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_NUMS),
+                            fontWeight = FontWeight.Bold,
+                            color = statusColor,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "متوقع ${formatCurrency(summary.totalExpectedIncome)} - التزام ${formatCurrency(summary.totalCommitments)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("actual_cash_balance_tile"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (summary.isCashDeficit) AsserTheme.colors.deficitBackground else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, cashStatusColor.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "الوضع الفعلي الكاش",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cashStatusColor,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = formatCurrency(summary.actualCashBalance, showPositiveSign = true),
+                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = TABULAR_NUMS),
+                            fontWeight = FontWeight.Bold,
+                            color = cashStatusColor,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "محصل ${formatCurrency(summary.actualReceivedIncome)} - مدفوع ${formatCurrency(summary.actualPaid)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             // Dual Income Section: Base Salary + Multiple Additional Income Sources
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1133,6 +719,10 @@ private fun SummaryHeaderCard(
                         salaryText = input
                         val parsed = parseLocalizedDouble(input) ?: 0.0
                         onBaseSalaryChange(parsed)
+                    },
+                    onCommitNow = {
+                        val parsed = parseLocalizedDouble(salaryText) ?: 0.0
+                        onBaseSalaryCommitNow(parsed)
                     },
                     accentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
@@ -1200,164 +790,51 @@ private fun SummaryHeaderCard(
                 }
             }
 
-            // Chips/Rows listing all additional income entries (checkbox + date + name + type + amount)
-            // Plus Base Salary receipt checkbox & deposit date pill
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = AsserTheme.colors.inputBackground.copy(alpha = 0.65f),
-                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Checkbox(
-                        checked = summary.month.salaryReceived,
-                        onCheckedChange = onSalaryReceiptToggle,
-                        modifier = Modifier.testTag("salary_received_checkbox")
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (summary.month.salaryReceived) "الراتب الأساسي: تم الاستلام" else "الراتب الأساسي: لم ينزل بعد",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (summary.month.salaryReceived) AsserTheme.colors.surplus else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    Surface(
-                        onClick = onOpenSalaryDatePicker,
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (summary.month.salaryReceived) {
-                            AsserTheme.colors.surplusBackground
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        border = BorderStroke(
-                            0.8.dp,
-                            if (summary.month.salaryReceived) AsserTheme.colors.surplus.copy(alpha = 0.5f) else AsserTheme.colors.cardBorder
-                        )
-                    ) {
-                        Text(
-                            text = if (summary.month.salaryReceived) {
-                                "نزل: ${formatShortArabicDate(summary.month.salaryReceivedDate ?: startOfTodayMillis())}"
-                            } else {
-                                "تحديد التاريخ"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (summary.month.salaryReceived) AsserTheme.colors.surplus else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            }
-
+            // Chips listing all additional income entries (name + type + amount)
             if (summary.incomeEntries.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     summary.incomeEntries.forEach { entry ->
+                        val chipColor = if (entry.isReceived) AsserTheme.colors.surplus else AsserTheme.colors.gold
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (entry.isReceived) {
-                                AsserTheme.colors.surplusBackground.copy(alpha = 0.7f)
-                            } else {
-                                AsserTheme.colors.gold.copy(alpha = 0.1f)
-                            },
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (entry.isReceived) {
-                                    AsserTheme.colors.surplus.copy(alpha = 0.45f)
-                                } else {
-                                    AsserTheme.colors.gold.copy(alpha = 0.4f)
-                                }
-                            )
+                            onClick = { onEditIncomeClick(entry) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = chipColor.copy(alpha = 0.14f),
+                            border = BorderStroke(0.8.dp, chipColor.copy(alpha = 0.45f))
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 10.dp, top = 2.dp, bottom = 2.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Checkbox(
-                                    checked = entry.isReceived,
-                                    onCheckedChange = { checked -> onIncomeReceiptToggle(entry, checked) },
-                                    modifier = Modifier.testTag("income_received_checkbox_${entry.id}")
+                                Text(
+                                    text = if (entry.isReceived) "مستلم" else "متوقع",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = chipColor,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { onEditIncomeClick(entry) }
-                                ) {
-                                    Text(
-                                        text = "${entry.name} (${entry.type})",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Surface(
-                                        onClick = { onOpenIncomeDatePicker(entry) },
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
-                                    ) {
-                                        Text(
-                                            text = if (entry.isReceived) {
-                                                "نزل: ${formatShortArabicDate(entry.receivedDate ?: startOfTodayMillis())}"
-                                            } else {
-                                                "تم الاستلام؟ حدد التاريخ"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (entry.isReceived) AsserTheme.colors.surplus else AsserTheme.colors.gold,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = "${entry.name} (${entry.type})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     text = formatCurrency(entry.amount),
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = TABULAR_NUMS),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
                                     fontWeight = FontWeight.Bold,
-                                    color = if (entry.isReceived) AsserTheme.colors.surplus else AsserTheme.colors.gold,
-                                    modifier = Modifier.clickable { onEditIncomeClick(entry) }
+                                    color = chipColor
                                 )
                             }
                         }
                     }
                 }
-            }
-
-            // Collected vs Expected Income Summary Strip
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "المحصل فعلياً: ${formatCurrency(summary.totalReceivedIncome)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
-                        color = AsserTheme.colors.surplus,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "المتوقع: ${formatCurrency(summary.totalIncome)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = { summary.receivedProgressFraction },
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = AsserTheme.colors.inputBackground,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                )
             }
 
             // Total Available Income Strip
@@ -1420,60 +897,28 @@ private fun SummaryHeaderCard(
             // Segmented Proportional Progress Bar
             SegmentedCategoryBar(categories = summary.categories)
 
-            // Final Report & Close Month Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Final Report Button
+            OutlinedButton(
+                onClick = onOpenFinalReport,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("open_final_report_button"),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, AsserTheme.colors.gold.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AsserTheme.colors.gold)
             ) {
-                OutlinedButton(
-                    onClick = onOpenFinalReport,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("open_final_report_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, AsserTheme.colors.gold.copy(alpha = 0.65f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = AsserTheme.colors.gold)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Assessment,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "التقرير النهائي",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-
-                if (!summary.month.isClosed) {
-                    OutlinedButton(
-                        onClick = onOpenCloseMonthDialog,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("close_month_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "إقفال وترحيل",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Assessment,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "عرض التقرير النهائي ومشاركته",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -1515,10 +960,14 @@ private fun IncomeInputBox(
     placeholder: String,
     text: String,
     onTextChange: (String) -> Unit,
+    onCommitNow: () -> Unit = {},
     accentColor: Color,
     leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     modifier: Modifier = Modifier
 ) {
+    val focusManager = LocalFocusManager.current
+    var hadFocus by remember { mutableStateOf(false) }
+
     Column(modifier = modifier) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1568,9 +1017,27 @@ private fun IncomeInputBox(
                         fontWeight = FontWeight.Bold,
                         fontFeatureSettings = TABULAR_NUMS
                     ),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            onCommitNow()
+                            focusManager.clearFocus()
+                        }
+                    ),
                     cursorBrush = SolidColor(accentColor),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { state ->
+                            if (state.isFocused) {
+                                hadFocus = true
+                            } else if (hadFocus) {
+                                hadFocus = false
+                                onCommitNow()
+                            }
+                        },
                     decorationBox = { innerTextField ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (text.isEmpty()) {
@@ -1632,10 +1099,10 @@ private fun CategoryAccordionCard(
     onToggleExpand: () -> Unit,
     onEditCategory: () -> Unit,
     onAddSubItemClick: () -> Unit,
-    onSubItemAmountChange: (itemId: Long, amount: Double, currentMax: Double) -> Unit,
+    onSubItemAmountDebounced: (itemId: Long, amount: Double, currentMax: Double) -> Unit,
+    onSubItemAmountCommitNow: (itemId: Long, amount: Double, currentMax: Double) -> Unit,
     onToggleSubItemPaid: (SubItemEntity) -> Unit,
     onOpenPaymentDialog: (SubItemEntity) -> Unit,
-    onOpenDueDatePicker: (SubItemEntity) -> Unit,
     onEditSubItem: (SubItemEntity) -> Unit,
     onDeleteSubItem: (SubItemEntity) -> Unit
 ) {
@@ -1755,12 +1222,14 @@ private fun CategoryAccordionCard(
                             SubItemRow(
                                 item = item,
                                 accentColor = categoryColor,
-                                onAmountChange = { newAmount ->
-                                    onSubItemAmountChange(item.id, newAmount, item.maxSlider)
+                                onAmountDebounced = { newAmount ->
+                                    onSubItemAmountDebounced(item.id, newAmount, item.maxSlider)
+                                },
+                                onAmountCommitNow = { newAmount ->
+                                    onSubItemAmountCommitNow(item.id, newAmount, item.maxSlider)
                                 },
                                 onTogglePaid = { onToggleSubItemPaid(item) },
                                 onOpenPaymentDialog = { onOpenPaymentDialog(item) },
-                                onOpenDueDatePicker = { onOpenDueDatePicker(item) },
                                 onEdit = { onEditSubItem(item) },
                                 onDelete = { onDeleteSubItem(item) }
                             )
@@ -1798,22 +1267,23 @@ private fun CategoryAccordionCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubItemRow(
     item: SubItemEntity,
     accentColor: Color,
-    onAmountChange: (Double) -> Unit,
+    onAmountDebounced: (Double) -> Unit,
+    onAmountCommitNow: (Double) -> Unit,
     onTogglePaid: () -> Unit,
     onOpenPaymentDialog: () -> Unit,
-    onOpenDueDatePicker: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val focusManager = LocalFocusManager.current
     // Local slider/text states prevent any UI jitter/reflow during rapid drags.
     var sliderValue by remember(item.id) { mutableFloatStateOf(item.amount.toFloat()) }
     var textValue by remember(item.id) { mutableStateOf(formatPlainNumberForInput(item.amount)) }
     var isDragging by remember(item.id) { mutableStateOf(false) }
+    var hadFocus by remember(item.id) { mutableStateOf(false) }
 
     LaunchedEffect(item.amount, isDragging) {
         if (!isDragging) {
@@ -1876,6 +1346,21 @@ private fun SubItemRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                val instLabel = item.installmentDisplayLabel()
+                val metaParts = buildList {
+                    if (instLabel != null) add(instLabel)
+                    else if (item.isRecurring) add("شهري متكرر")
+                    item.dueDayOfMonth?.let { add("يوم $it") }
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts.joinToString(" • "),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                        color = if (item.isInstallment) AsserTheme.colors.gold else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             IconButton(onClick = onEdit) {
                 Icon(
@@ -1895,13 +1380,13 @@ private fun SubItemRow(
             }
         }
 
-        // Compact Payment Status, Recurrence Badge & Due Date Pill Row
-        FlowRow(
+        // Compact Payment Status & Partial Payment Pill Row
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Surface(
                 onClick = onOpenPaymentDialog,
@@ -1922,96 +1407,19 @@ private fun SubItemRow(
                 modifier = Modifier.testTag("payment_badge_${item.id}")
             ) {
                 val badgeText = when (payStatus) {
-                    PaymentStatus.PAID -> {
-                        val pd = item.paidDate?.let { " • ${formatShortArabicDate(it)}" }.orEmpty()
-                        "✔️ مدفوع$pd"
-                    }
-                    PaymentStatus.PARTIAL -> "جزئي • مدفوع ${formatCurrency(item.effectivePaidAmount())}"
-                    PaymentStatus.UNPAID -> "سداد / جزئي"
+                    PaymentStatus.PAID -> "✔️ تم الدفع بالكامل"
+                    PaymentStatus.PARTIAL -> "دفع جزئي • مدفوع ${formatCurrency(item.effectivePaidAmount())} • متبقي ${formatCurrency(item.remainingAmount())}"
+                    PaymentStatus.UNPAID -> "تحديد دفع جزئي / سداد"
                 }
                 Text(
                     text = badgeText,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
                     fontWeight = FontWeight.SemiBold,
                     color = statusColor,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-
-            // External Recurrence Badge (visible at a glance without opening edit dialog)
-            val rec = item.recurrence()
-            val recColor = when (rec) {
-                ExpenseRecurrence.ONE_TIME -> AsserTheme.colors.gold
-                ExpenseRecurrence.MONTHLY -> Color(0xFF3B82F6)
-                else -> Color(0xFF8B5CF6)
-            }
-            Surface(
-                onClick = onEdit,
-                shape = RoundedCornerShape(10.dp),
-                color = recColor.copy(alpha = 0.14f),
-                border = BorderStroke(0.8.dp, recColor.copy(alpha = 0.45f)),
-                modifier = Modifier.testTag("recurrence_badge_${item.id}")
-            ) {
-                Text(
-                    text = rec.shortBadgeAr,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = recColor,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    maxLines = 1
-                )
-            }
-
-            val dueDate = item.dueDate
-            val overdue = dueDate != null && payStatus != PaymentStatus.PAID && isOverdueDate(dueDate)
-            val soon = dueDate != null && payStatus != PaymentStatus.PAID && !overdue && isDueSoon(dueDate)
-            val dueColor = when {
-                overdue -> AsserTheme.colors.deficit
-                soon -> AsserTheme.colors.gold
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            Surface(
-                onClick = onOpenDueDatePicker,
-                shape = RoundedCornerShape(10.dp),
-                color = when {
-                    overdue -> AsserTheme.colors.deficitBackground
-                    soon -> AsserTheme.colors.gold.copy(alpha = 0.14f)
-                    else -> AsserTheme.colors.inputBackground
-                },
-                border = BorderStroke(
-                    0.8.dp,
-                    when {
-                        overdue -> AsserTheme.colors.deficit.copy(alpha = 0.5f)
-                        soon -> AsserTheme.colors.gold.copy(alpha = 0.5f)
-                        else -> AsserTheme.colors.cardBorder
-                    }
-                ),
-                modifier = Modifier.testTag("due_date_badge_${item.id}")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CalendarToday,
-                        contentDescription = null,
-                        tint = dueColor,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text(
-                        text = if (dueDate != null) {
-                            "${if (overdue) "متأخر: " else "استحقاق: "}${formatShortArabicDate(dueDate)}"
-                        } else {
-                            "استحقاق"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = dueColor,
-                        maxLines = 1
-                    )
-                }
             }
         }
 
@@ -2030,7 +1438,7 @@ private fun SubItemRow(
                 },
                 onValueChangeFinished = {
                     isDragging = false
-                    onAmountChange(sliderValue.toDouble())
+                    onAmountCommitNow(sliderValue.toDouble())
                 },
                 valueRange = 0f..effectiveMax,
                 colors = SliderDefaults.colors(
@@ -2063,7 +1471,7 @@ private fun SubItemRow(
                             textValue = cleaned
                             val parsed = parseLocalizedDouble(cleaned) ?: 0.0
                             sliderValue = parsed.toFloat()
-                            onAmountChange(parsed)
+                            onAmountDebounced(parsed)
                         },
                         singleLine = true,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -2072,9 +1480,29 @@ private fun SubItemRow(
                             textAlign = TextAlign.End,
                             fontFeatureSettings = TABULAR_NUMS
                         ),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                val parsed = parseLocalizedDouble(textValue) ?: 0.0
+                                onAmountCommitNow(parsed)
+                                focusManager.clearFocus()
+                            }
+                        ),
                         cursorBrush = SolidColor(accentColor),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    hadFocus = true
+                                } else if (hadFocus) {
+                                    hadFocus = false
+                                    val parsed = parseLocalizedDouble(textValue) ?: 0.0
+                                    onAmountCommitNow(parsed)
+                                }
+                            },
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterEnd) {
                                 if (textValue.isEmpty()) {

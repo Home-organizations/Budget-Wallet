@@ -202,6 +202,41 @@ fun FaultPanelSheet(
                 }
             }
 
+            // Pinned, always-visible primary action outside LazyColumn
+            Button(
+                onClick = {
+                    val report = CrashReportManager.buildFullBugReportText(context, bugNote)
+                    copyToClipboard(context, "AsserWallet Full Diagnostic Report", report)
+                    notify("تم نسخ التقرير الكامل للحافظة بنجاح.")
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .height(48.dp)
+                    .testTag("pinned_copy_full_report_button"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "نسخ التقرير الكامل",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "نسخ التقرير الكامل",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            HorizontalDivider(color = AsserTheme.colors.cardBorder.copy(alpha = 0.6f))
+
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(16.dp),

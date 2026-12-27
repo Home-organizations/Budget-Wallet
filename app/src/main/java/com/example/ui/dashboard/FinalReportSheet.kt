@@ -68,9 +68,15 @@ import com.example.data.local.CategoryWithItems
 import com.example.data.local.PaymentStatus
 import com.example.data.local.SubItemEntity
 import com.example.data.local.effectivePaidAmount
+import com.example.data.local.dueDate
+import com.example.data.local.isClosed
+import com.example.data.local.paidDate
 import com.example.data.local.paymentStatus
+import com.example.data.local.receivedDate
 import com.example.data.local.recurrence
 import com.example.data.local.remainingAmount
+import com.example.data.local.salaryReceived
+import com.example.data.local.salaryReceivedDate
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
 import com.example.diagnostics.DiagnosticCategory
@@ -670,7 +676,7 @@ fun FinalReportSheet(
     previewBitmap?.let { bmp ->
         ReportCropDialog(
             reportBitmap = bmp,
-            yearMonth = summary.month.yearMonth,
+            yearMonth = summary.month.yearMonth ?: "2026-12",
             reportTitle = summary.month.title,
             onDismiss = {
                 val old = previewBitmap

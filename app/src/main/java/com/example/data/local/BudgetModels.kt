@@ -8,27 +8,24 @@ enum class PaymentStatus(val labelAr: String) {
     PAID("تم الدفع")
 }
 
-enum class ExpenseRecurrence(
-    val months: Int,
-    val labelAr: String,
-    val shortBadgeAr: String
-) {
-    MONTHLY(1, "مكرر شهرياً", "مكرر شهرياً"),
-    ONE_TIME(0, "مرة واحدة فقط (غير مكرر)", "مرة واحدة فقط"),
-    EVERY_2_MONTHS(2, "كل شهرين (شهر أه وشهر لا)", "كل شهرين"),
-    EVERY_3_MONTHS(3, "كل 3 شهور", "كل 3 شهور"),
-    EVERY_4_MONTHS(4, "كل 4 شهور", "كل 4 شهور"),
-    EVERY_6_MONTHS(6, "كل 6 شهور", "كل 6 شهور"),
-    YEARLY(12, "سنوياً (كل 12 شهر)", "سنوياً");
-
-    companion object {
-        fun fromMonths(months: Int): ExpenseRecurrence {
-            return entries.firstOrNull { it.months == months } ?: MONTHLY
-        }
-    }
+enum class ItemRecurrence(val shortBadgeAr: String) {
+    ONE_TIME("مرة واحدة"),
+    MONTHLY("متكرر شهرياً"),
+    INSTALLMENT("قسط محدد")
 }
 
-fun SubItemEntity.recurrence(): ExpenseRecurrence = ExpenseRecurrence.fromMonths(recurrenceMonths)
+fun SubItemEntity.recurrence(): ItemRecurrence = when {
+    isInstallment -> ItemRecurrence.INSTALLMENT
+    isRecurring -> ItemRecurrence.MONTHLY
+    else -> ItemRecurrence.ONE_TIME
+}
+
+val SubItemEntity.paidDate: Long? get() = null
+val SubItemEntity.dueDate: Long? get() = null
+val MonthEntity.isClosed: Boolean get() = false
+val MonthEntity.salaryReceived: Boolean get() = true
+val MonthEntity.salaryReceivedDate: Long? get() = null
+val IncomeEntryEntity.receivedDate: Long? get() = null
 
 val PRESET_INCOME_TYPES = listOf(
     "حافز عمل",
@@ -38,6 +35,79 @@ val PRESET_INCOME_TYPES = listOf(
     "مساعدة / تحويل",
     "دخل متنوع"
 )
+
+private val ARABIC_MONTH_NAMES = mapOf(
+    1 to "يناير",
+    2 to "فبراير",
+    3 to "مارس",
+    4 to "أبريل",
+    5 to "مايو",
+    6 to "يونيو",
+    7 to "يوليو",
+    8 to "أغسطس",
+    9 to "سبتمبر",
+    10 to "أكتوبر",
+    11 to "نوفمبر",
+    12 to "ديسمبر"
+)
+
+private val YEAR_MONTH_REGEX = Regex("^(\\d{4})-(\\d{2})$")
+
+fun isValidYearMonth(ym: String?): Boolean {
+    val match = ym?.trim()?.let { YEAR_MONTH_REGEX.matchEntire(it) } ?: return false
+    val month = match.groupValues[2].toIntOrNull() ?: return false
+    return month in 1..12
+}
+
+fun addMonths(yearMonth: String, monthsToAdd: Int): String? {
+    val match = YEAR_MONTH_REGEX.matchEntire(yearMonth.trim()) ?: return null
+    val year = match.groupValues[1].toIntOrNull() ?: return null
+    val month = match.groupValues[2].toIntOrNull() ?: return null
+    if (month !in 1..12) return null
+    val total = (year * 12 + (month - 1)) + monthsToAdd
+    if (total <= 0) return null
+    val nextYear = total / 12
+    val nextMonth = (total % 12) + 1
+    return "%04d-%02d".format(java.util.Locale.US, nextYear, nextMonth)
+}
+
+fun nextYearMonth(yearMonth: String): String? = addMonths(yearMonth, 1)
+
+fun formatYearMonthArabic(yearMonth: String?): String? {
+    val match = yearMonth?.trim()?.let { YEAR_MONTH_REGEX.matchEntire(it) } ?: return null
+    val year = match.groupValues[1].toIntOrNull() ?: return null
+    val month = match.groupValues[2].toIntOrNull() ?: return null
+    val name = ARABIC_MONTH_NAMES[month] ?: return yearMonth
+    return "$name $year"
+}
+
+fun buildCycleTitleFromYearMonth(yearMonth: String): String {
+    val currentLabel = formatYearMonthArabic(yearMonth) ?: yearMonth
+    val nextYm = nextYearMonth(yearMonth)
+    val nextLabel = formatYearMonthArabic(nextYm)
+    return if (nextLabel != null) {
+        "$currentLabel (حتى 20 $nextLabel)"
+    } else {
+        currentLabel
+    }
+}
+
+fun inferYearMonthFromTitle(title: String): String? {
+    val yearMatch = Regex("(20\\d{2})").find(title)
+    val year = yearMatch?.groupValues?.get(1)?.toIntOrNull() ?: 2026
+    for ((num, name) in ARABIC_MONTH_NAMES) {
+        if (title.contains(name)) {
+            return "%04d-%02d".format(java.util.Locale.US, year, num)
+        }
+    }
+    return null
+}
+
+fun computeInstallmentEndMonth(startYearMonth: String?, remainingMonths: Int?): String? {
+    if (startYearMonth == null || !isValidYearMonth(startYearMonth)) return null
+    if (remainingMonths == null || remainingMonths <= 0) return null
+    return addMonths(startYearMonth, remainingMonths - 1)
+}
 
 fun SubItemEntity.paymentStatus(): PaymentStatus {
     if (isMarkedPaid) return PaymentStatus.PAID
@@ -58,6 +128,25 @@ fun SubItemEntity.remainingAmount(): Double {
     return max(0.0, amount - effectivePaidAmount())
 }
 
+fun SubItemEntity.installmentDisplayLabel(): String? {
+    if (!isInstallment) return null
+    val total = installmentTotalMonths?.takeIf { it > 0 }
+    val remaining = installmentRemainingMonths?.coerceAtLeast(0)
+    val current = if (total != null && remaining != null) {
+        (total - remaining + 1).coerceIn(1, total)
+    } else {
+        null
+    }
+    val progressText = when {
+        current != null && total != null -> "قسط $current/$total"
+        remaining != null -> "متبقي $remaining شهر"
+        total != null -> "$total أقساط"
+        else -> "قسط"
+    }
+    val endText = formatYearMonthArabic(installmentEndMonth)?.let { " • حتى $it" }.orEmpty()
+    return "$progressText$endText"
+}
+
 data class CategoryWithItems(
     val category: CategoryEntity,
     val items: List<SubItemEntity>,
@@ -71,28 +160,34 @@ data class BudgetSummary(
     val month: MonthEntity,
     val baseSalary: Double,
     val extraIncentives: Double,
+    val receivedExtraIncome: Double,
+    val pendingExtraIncome: Double,
     val incomeEntries: List<IncomeEntryEntity>,
-    val totalIncome: Double,
-    val totalReceivedIncome: Double,
-    val receivedEntriesCount: Int,
+    val totalExpectedIncome: Double,
+    val actualReceivedIncome: Double,
     val totalCommitments: Double,
-    val totalPaid: Double,
-    val totalRemaining: Double,
+    val actualPaid: Double,
+    val unpaidCommitments: Double,
+    val expectedBalance: Double,
+    val actualCashBalance: Double,
     val paidItemsCount: Int,
     val partialItemsCount: Int,
     val unpaidItemsCount: Int,
-    val surplusOrDeficit: Double,
     val ratioPercent: Double,
     val categories: List<CategoryWithItems>
 ) {
-    val isDeficit: Boolean get() = surplusOrDeficit < 0.0
+    // Compatibility aliases so existing and pulled report components keep working seamlessly.
+    val totalIncome: Double get() = totalExpectedIncome
+    val totalReceivedIncome: Double get() = actualReceivedIncome
+    val totalPaid: Double get() = actualPaid
+    val totalRemaining: Double get() = unpaidCommitments
+    val surplusOrDeficit: Double get() = expectedBalance
+    val isDeficit: Boolean get() = expectedBalance < 0.0
+    val isCashDeficit: Boolean get() = actualCashBalance < 0.0
     val totalItemsCount: Int get() = paidItemsCount + partialItemsCount + unpaidItemsCount
-    val pendingIncome: Double get() = max(0.0, totalIncome - totalReceivedIncome)
-    val cashOnHandAfterPaid: Double get() = totalReceivedIncome - totalPaid
+    val cashOnHandAfterPaid: Double get() = actualCashBalance
     val paidProgressFraction: Float
-        get() = if (totalCommitments > 0.0) (totalPaid / totalCommitments).toFloat().coerceIn(0f, 1f) else 0f
-    val receivedProgressFraction: Float
-        get() = if (totalIncome > 0.0) (totalReceivedIncome / totalIncome).toFloat().coerceIn(0f, 1f) else 0f
+        get() = if (totalCommitments > 0.0) (actualPaid / totalCommitments).toFloat().coerceIn(0f, 1f) else 0f
 }
 
 fun buildBudgetSummary(
@@ -106,16 +201,15 @@ fun buildBudgetSummary(
     val totalCommitments = rawTotals.values.sum()
     val baseSalary = month.monthlyIncome
     val extraFromEntries = incomeEntries.sumOf { it.amount }
-    val extra = if (incomeEntries.isNotEmpty()) extraFromEntries else (month.extraIncentives ?: 0.0)
-    val totalIncome = baseSalary + extra
-
-    val receivedBase = if (month.salaryReceived) baseSalary else 0.0
     val receivedExtra = incomeEntries.filter { it.isReceived }.sumOf { it.amount }
-    val totalReceived = receivedBase + receivedExtra
-    val receivedEntriesCount = incomeEntries.count { it.isReceived }
+    val extra = if (incomeEntries.isNotEmpty()) extraFromEntries else (month.extraIncentives ?: 0.0)
+    val effectiveReceivedExtra = if (incomeEntries.isNotEmpty()) receivedExtra else (month.extraIncentives ?: 0.0)
+    val pendingExtra = max(0.0, extra - effectiveReceivedExtra)
 
-    val surplus = totalIncome - totalCommitments
-    val ratio = if (totalIncome > 0.0) (surplus / totalIncome) * 100.0 else 0.0
+    val totalExpectedIncome = baseSalary + extra
+    val actualReceivedIncome = baseSalary + effectiveReceivedExtra
+    val expectedBalance = totalExpectedIncome - totalCommitments
+    val ratio = if (totalExpectedIncome > 0.0) (expectedBalance / totalExpectedIncome) * 100.0 else 0.0
 
     var totalPaid = 0.0
     var totalRemaining = 0.0
@@ -150,21 +244,25 @@ fun buildBudgetSummary(
         )
     }
 
+    val actualCashBalance = actualReceivedIncome - totalPaid
+
     return BudgetSummary(
         month = month,
         baseSalary = baseSalary,
         extraIncentives = extra,
+        receivedExtraIncome = effectiveReceivedExtra,
+        pendingExtraIncome = pendingExtra,
         incomeEntries = incomeEntries,
-        totalIncome = totalIncome,
-        totalReceivedIncome = totalReceived,
-        receivedEntriesCount = receivedEntriesCount,
+        totalExpectedIncome = totalExpectedIncome,
+        actualReceivedIncome = actualReceivedIncome,
         totalCommitments = totalCommitments,
-        totalPaid = totalPaid,
-        totalRemaining = totalRemaining,
+        actualPaid = totalPaid,
+        unpaidCommitments = totalRemaining,
+        expectedBalance = expectedBalance,
+        actualCashBalance = actualCashBalance,
         paidItemsCount = paidCount,
         partialItemsCount = partialCount,
         unpaidItemsCount = unpaidCount,
-        surplusOrDeficit = surplus,
         ratioPercent = ratio,
         categories = categoryModels
     )

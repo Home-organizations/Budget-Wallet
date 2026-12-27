@@ -1,5 +1,11 @@
 package com.example.ui.chat
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -23,22 +29,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,17 +62,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ai.ParsedStatementPreview
 import com.example.data.local.ChatMessageEntity
+import com.example.data.local.formatYearMonthArabic
 import com.example.ui.theme.AsserTheme
+import com.example.ui.theme.TABULAR_NUMS
 import com.example.ui.viewmodel.ChatSendState
+import com.example.util.formatCurrency
 
 private val QUICK_PROMPTS = listOf(
     "لخّص الميزانية الحالية",
     "زود مصروف البيت 1000 ج",
-    "أضف حافز عمل 5000 ج",
+    "عيّن حافز العمل 5000 ج",
     "أين أكبر بند صرف وكيف أغطي العجز؟"
 )
 
@@ -67,21 +87,84 @@ fun BudgetChatPanel(
     messages: List<ChatMessageEntity>,
     sendState: ChatSendState,
     onSendMessage: (String) -> Unit,
-    hasGeminiApiKey: Boolean = true,
-    onOpenSettings: () -> Unit = {},
+    isFirebaseReady: Boolean = true,
+    fallbackNotice: String? = null,
+    onDismissFallbackNotice: () -> Unit = {},
+    pendingPreviews: List<ParsedStatementPreview> = emptyList(),
+    onAttachFile: (uri: Uri, mimeType: String, fileName: String) -> Unit = { _, _, _ -> },
+    onApplyPreview: (ParsedStatementPreview) -> Unit = {},
+    onDismissPreview: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
+    var showAttachMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val isSending = sendState is ChatSendState.Sending
+    val isBusy = sendState is ChatSendState.Sending || sendState is ChatSendState.AnalyzingAttachment
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+            val name = queryFileName(context, uri) ?: "statement_image.jpg"
+            onAttachFile(uri, mime, name)
+        }
+    }
+
+    val pdfPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val mime = context.contentResolver.getType(uri) ?: "application/pdf"
+            val name = queryFileName(context, uri) ?: "bank_statement.pdf"
+            onAttachFile(uri, mime, name)
+        }
+    }
+
+    LaunchedEffect(messages.size, pendingPreviews.size) {
+        val totalCount = messages.size + pendingPreviews.size
+        if (totalCount > 0) {
+            listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
         }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
+        // Fallback Model Notice Banner
+        if (!fallbackNotice.isNullOrBlank()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = AsserTheme.colors.gold.copy(alpha = 0.14f),
+                border = BorderStroke(0.8.dp, AsserTheme.colors.gold.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = fallbackNotice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AsserTheme.colors.gold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismissFallbackNotice) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "إخفاء التنبيه",
+                            tint = AsserTheme.colors.gold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         // Message List
         LazyColumn(
             state = listState,
@@ -91,52 +174,35 @@ fun BudgetChatPanel(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (!hasGeminiApiKey) {
-                item(key = "chat_missing_api_key_prompt") {
+            if (!isFirebaseReady) {
+                item(key = "chat_firebase_notice") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                        color = AsserTheme.colors.gold.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, AsserTheme.colors.gold.copy(alpha = 0.5f))
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Key,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
+                            Text(
+                                text = "Gemini AI و Google Sign-In غير مفعّلين في نسخة GitHub الحالية",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = AsserTheme.colors.gold
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "أضف مفتاح Gemini API لتشغيل المساعد",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "يعمل مباشرة على جهازك بدون Firebase.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            TextButton(
-                                onClick = onOpenSettings,
-                                modifier = Modifier.testTag("chat_open_settings_button")
-                            ) {
-                                Text("الإعدادات")
-                            }
+                            Text(
+                                text = "لتفعيل الشات الذكي وقراءة كشوف البنوك وتثبيت التحديثات فوق بعضها بدون حذف: أضف السرّين GOOGLE_SERVICES_JSON_BASE64 و DEBUG_KEYSTORE_BASE64 في GitHub Secrets وأعد البناء.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }
             }
 
-            if (messages.isEmpty()) {
+            if (messages.isEmpty() && pendingPreviews.isEmpty()) {
                 item(key = "chat_empty") {
                     ChatEmptyState()
                 }
@@ -149,7 +215,18 @@ fun BudgetChatPanel(
                 ChatBubble(message = message)
             }
 
-            if (isSending) {
+            items(
+                items = pendingPreviews,
+                key = { "preview_${it.id}" }
+            ) { preview ->
+                StatementConfirmationCard(
+                    preview = preview,
+                    onApply = { onApplyPreview(preview) },
+                    onDismiss = { onDismissPreview(preview.id) }
+                )
+            }
+
+            if (isBusy) {
                 item(key = "chat_loading") {
                     Row(
                         modifier = Modifier
@@ -164,7 +241,11 @@ fun BudgetChatPanel(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "جاري معالجة الطلب وتحديث الميزانية...",
+                            text = if (sendState is ChatSendState.AnalyzingAttachment) {
+                                "جاري تحليل الكشف/الرسالة البنكية..."
+                            } else {
+                                "جاري معالجة الطلب وتحديث الميزانية..."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -182,12 +263,8 @@ fun BudgetChatPanel(
             items(QUICK_PROMPTS) { prompt ->
                 SuggestionChip(
                     onClick = {
-                        if (!isSending) {
-                            if (hasGeminiApiKey) {
-                                onSendMessage(prompt)
-                            } else {
-                                onOpenSettings()
-                            }
+                        if (!isBusy) {
+                            onSendMessage(prompt)
                         }
                     },
                     label = {
@@ -206,22 +283,73 @@ fun BudgetChatPanel(
             }
         }
 
-        // Input Composer
+        // Input Composer with Image/PDF Attachment Picker
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            Box {
+                IconButton(
+                    onClick = { showAttachMenu = true },
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("chat_attach_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AttachFile,
+                        contentDescription = "إرفاق كشف بنكي أو صورة SMS",
+                        tint = if (!isBusy) MaterialTheme.colorScheme.primary else AsserTheme.colors.subtleText
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = showAttachMenu,
+                    onDismissRequest = { showAttachMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("صورة / لقطة SMS بنكية") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showAttachMenu = false
+                            imagePicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("ملف PDF (كشف حساب)") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Description,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showAttachMenu = false
+                            pdfPicker.launch(arrayOf("application/pdf"))
+                        }
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
                 placeholder = {
                     Text(
-                        text = "اكتب أمرك هنا (مثال: عدّل البيت إلى 5500 ج)",
+                        text = "اكتب أمرك أو أرفق كشف البنك الأهلي...",
                         style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 maxLines = 3,
@@ -234,19 +362,18 @@ fun BudgetChatPanel(
                 ),
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 2.dp)
                     .testTag("chat_message_input")
             )
 
             IconButton(
                 onClick = {
                     val toSend = inputText.trim()
-                    if (toSend.isNotEmpty() && !isSending) {
+                    if (toSend.isNotEmpty() && !isBusy) {
                         inputText = ""
                         onSendMessage(toSend)
                     }
                 },
-                enabled = inputText.isNotBlank() && !isSending,
+                enabled = inputText.isNotBlank() && !isBusy,
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -263,6 +390,152 @@ fun BudgetChatPanel(
                     contentDescription = "إرسال الرسالة",
                     modifier = Modifier.size(20.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatementConfirmationCard(
+    preview: ParsedStatementPreview,
+    onApply: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val targetMonthLabel = formatYearMonthArabic(preview.targetYearMonth) ?: preview.targetYearMonth
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("statement_preview_card"),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.2.dp,
+            if (preview.isApplied) AsserTheme.colors.surplus.copy(alpha = 0.6f)
+            else MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ReceiptLong,
+                    contentDescription = null,
+                    tint = if (preview.isApplied) AsserTheme.colors.surplus else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (preview.isApplied) "تم تطبيق الكشف البنكي" else "معاينة الكشف البنكي (NBE)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${preview.fileName} • دورة $targetMonthLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (preview.totalDueAmount != null || preview.postCutoffTotal != null) {
+                HorizontalDivider(color = AsserTheme.colors.cardBorder.copy(alpha = 0.5f))
+                preview.totalDueAmount?.let { due ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("المستحق للدورة القادمة (يوم 20):", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = formatCurrency(due),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                            fontWeight = FontWeight.Bold,
+                            color = AsserTheme.colors.gold
+                        )
+                    }
+                }
+                preview.postCutoffTotal?.let { post ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("معاملات بعد يوم 20:", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = formatCurrency(post),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            if (preview.rlopInstallments.isNotEmpty()) {
+                HorizontalDivider(color = AsserTheme.colors.cardBorder.copy(alpha = 0.5f))
+                Text(
+                    text = "أقساط RLOP المكتشفة (${preview.rlopInstallments.size}):",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                preview.rlopInstallments.forEach { inst ->
+                    val progress = if (inst.currentInstallment != null && inst.totalInstallments != null) {
+                        " (${inst.currentInstallment}/${inst.totalInstallments})"
+                    } else ""
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "• ${inst.merchant}$progress",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = formatCurrency(inst.amount),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            if (!preview.isApplied) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onApply,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("apply_statement_preview_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("تطبيق على $targetMonthLabel", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.height(48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("إلغاء")
+                    }
+                }
             }
         }
     }
@@ -303,7 +576,7 @@ private fun ChatEmptyState() {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "اكتب التعديل المطلوب بالأرقام مباشرة، مثل:\n«زود مصروف البيت 1000 ج» أو «أضف بند إنترنت 450 ج في قسم الفواتير».",
+                text = "اكتب التعديل مباشرة أو اضغط أيقونة المشبك لإرفاق كشف حساب البنك الأهلي (PDF / صورة) لاستخراج أقساط RLOP وترحيلها للدورة القادمة.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -402,5 +675,16 @@ private fun ChatBubble(message: ChatMessageEntity) {
                 }
             }
         }
+    }
+}
+
+private fun queryFileName(context: Context, uri: Uri): String? {
+    return try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+    } catch (_: Exception) {
+        null
     }
 }

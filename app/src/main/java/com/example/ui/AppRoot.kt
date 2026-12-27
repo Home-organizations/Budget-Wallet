@@ -33,10 +33,13 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,17 +47,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.isFirebaseReady
+import com.example.auth.signOutFromGoogle
 import com.example.data.local.AsserWalletDatabase
 import com.example.data.local.BudgetRepository
 import com.example.data.local.PreferencesRepository
-import com.example.data.local.SecureKeyStore
 import com.example.diagnostics.CrashReportManager
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
+import com.example.ui.auth.AuthScreen
 import com.example.ui.chat.BudgetChatPanel
 import com.example.ui.chat.ChatScreen
 import com.example.ui.dashboard.DashboardScreen
@@ -63,6 +69,11 @@ import com.example.ui.settings.SettingsScreen
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.AsserWalletTheme
 import com.example.ui.viewmodel.BudgetViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 private enum class AppTab(
     val route: String,
@@ -76,60 +87,145 @@ private enum class AppTab(
 @Composable
 fun AsserWalletAppRoot() {
     val context = LocalContext.current
-    val appContext = context.applicationContext
-    val preferences = remember(appContext) { PreferencesRepository(appContext) }
-    val secureKeyStore = remember(appContext) { SecureKeyStore(appContext) }
+    val scope = rememberCoroutineScope()
+    val preferences = remember(context) { PreferencesRepository(context.applicationContext) }
     val isDarkTheme by preferences.isDarkTheme.collectAsStateWithLifecycle(initialValue = true)
+    val isGuestMode by preferences.isGuestMode.collectAsStateWithLifecycle(initialValue = false)
+    val firebaseReady = remember(context) { isFirebaseReady(context) }
 
-    AsserWalletTheme(darkTheme = isDarkTheme) {
-        val budgetViewModel: BudgetViewModel = viewModel(
-            key = "local_standalone",
-            factory = viewModelFactory {
-                initializer {
-                    val db = AsserWalletDatabase.getInstance(appContext)
-                    BudgetViewModel(
-                        repository = BudgetRepository(db.budgetDao()),
-                        preferences = preferences,
-                        secureKeyStore = secureKeyStore
-                    )
+    var currentUser by remember(firebaseReady) {
+        mutableStateOf<FirebaseUser?>(
+            if (firebaseReady) {
+                try {
+                    Firebase.auth.currentUser
+                } catch (_: Throwable) {
+                    null
                 }
+            } else {
+                null
             }
         )
+    }
 
-        MainBudgetShell(viewModel = budgetViewModel)
+    if (firebaseReady) {
+        DisposableEffect(Unit) {
+            val auth = Firebase.auth
+            val listener = FirebaseAuth.AuthStateListener { state ->
+                currentUser = state.currentUser
+            }
+            auth.addAuthStateListener(listener)
+            onDispose { auth.removeAuthStateListener(listener) }
+        }
+    }
+
+    AsserWalletTheme(darkTheme = isDarkTheme) {
+        if (firebaseReady && currentUser == null && !isGuestMode) {
+            AuthScreen(
+                preferences = preferences,
+                onAuthSuccess = {
+                    scope.launch { preferences.setGuestMode(false) }
+                    currentUser = try {
+                        Firebase.auth.currentUser
+                    } catch (_: Throwable) {
+                        null
+                    }
+                },
+                onContinueAsGuest = {
+                    scope.launch { preferences.setGuestMode(true) }
+                }
+            )
+        } else {
+            val signedInWithGoogle = firebaseReady && currentUser != null
+            val uid = if (signedInWithGoogle) currentUser!!.uid else "local_offline"
+            val userName = if (signedInWithGoogle) {
+                currentUser?.displayName.orEmpty()
+            } else {
+                "مستخدم محلي"
+            }
+            val userEmail = if (signedInWithGoogle) {
+                currentUser?.email.orEmpty()
+            } else if (firebaseReady) {
+                "وضع الضيف (محلي 100%)"
+            } else {
+                "وضع محلي (بدون google-services.json)"
+            }
+            val userAvatarUrl = if (signedInWithGoogle) {
+                currentUser?.photoUrl?.toString()
+            } else {
+                null
+            }
+
+            key(uid) {
+                val appContext = context.applicationContext
+                val budgetViewModel: BudgetViewModel = viewModel(
+                    key = uid,
+                    factory = viewModelFactory {
+                        initializer {
+                            val db = AsserWalletDatabase.getInstance(appContext)
+                            BudgetViewModel(
+                                repository = BudgetRepository(db.budgetDao()),
+                                preferences = preferences
+                            )
+                        }
+                    }
+                )
+
+                MainAuthenticatedShell(
+                    userName = userName,
+                    userEmail = userEmail,
+                    userAvatarUrl = userAvatarUrl,
+                    isFirebaseReady = firebaseReady,
+                    isSignedInWithGoogle = signedInWithGoogle,
+                    preferences = preferences,
+                    onSwitchToGoogleSignIn = {
+                        scope.launch {
+                            DiagnosticLogger.log(DiagnosticCategory.AUTH, "Leaving guest mode to open AuthScreen")
+                            preferences.setGuestMode(false)
+                        }
+                    },
+                    viewModel = budgetViewModel
+                )
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainBudgetShell(
+private fun MainAuthenticatedShell(
+    userName: String,
+    userEmail: String,
+    userAvatarUrl: String?,
+    isFirebaseReady: Boolean,
+    isSignedInWithGoogle: Boolean,
+    preferences: PreferencesRepository,
+    onSwitchToGoogleSignIn: () -> Unit,
     viewModel: BudgetViewModel
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
     val summary by viewModel.budgetSummary.collectAsStateWithLifecycle()
     val allMonths by viewModel.allMonths.collectAsStateWithLifecycle()
-    val monthsByYearMonth by viewModel.monthsByYearMonth.collectAsStateWithLifecycle()
-    val selectedYear by viewModel.selectedYear.collectAsStateWithLifecycle()
-    val selectedYearMonth by viewModel.selectedYearMonth.collectAsStateWithLifecycle()
     val activeMonthId by viewModel.activeMonthId.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val chatSendState by viewModel.chatSendState.collectAsStateWithLifecycle()
+    val fallbackNotice by viewModel.lastFallbackNotice.collectAsStateWithLifecycle()
+    val pendingStatementPreviews by viewModel.pendingStatementPreviews.collectAsStateWithLifecycle()
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
     val localDisplayName by viewModel.localDisplayName.collectAsStateWithLifecycle()
     val localSubtitle by viewModel.localSubtitle.collectAsStateWithLifecycle()
-    val localAvatarPath by viewModel.localAvatarPath.collectAsStateWithLifecycle()
-    val avatarUpdatedAt by viewModel.avatarUpdatedAt.collectAsStateWithLifecycle()
-    val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
-    val geminiModel by viewModel.geminiModel.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val crashes by CrashReportManager.crashes.collectAsStateWithLifecycle()
 
-    val hasGeminiApiKey = geminiApiKey.isNotBlank()
+    val effectiveUserName = if (isSignedInWithGoogle) userName else localDisplayName
+    val effectiveUserEmail = if (isSignedInWithGoogle) userEmail else localSubtitle
 
     var currentTab by remember { mutableStateOf(AppTab.DASHBOARD) }
     var showQuickChatSheet by remember { mutableStateOf(false) }
     var showFaultPanelSheet by remember { mutableStateOf(false) }
 
-    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(snackbarMessage) {
@@ -225,29 +321,17 @@ private fun MainBudgetShell(
     ) { innerPadding ->
         when (currentTab) {
             AppTab.DASHBOARD -> DashboardScreen(
-                userName = localDisplayName,
-                userAvatarUrl = null,
-                localAvatarPath = localAvatarPath,
-                avatarUpdatedAt = avatarUpdatedAt,
-                onPickAvatarUri = { uri -> viewModel.saveAvatarFromUri(context, uri) },
-                onRemoveAvatar = { viewModel.removeAvatar(context) },
+                userName = effectiveUserName,
+                userAvatarUrl = userAvatarUrl,
                 summary = summary,
                 allMonths = allMonths,
-                monthsByYearMonth = monthsByYearMonth,
-                selectedYear = selectedYear,
-                selectedYearMonth = selectedYearMonth,
                 isDarkTheme = isDarkTheme,
+                isFirebaseReady = isFirebaseReady,
                 crashCount = crashes.size,
                 onOpenFaultPanel = { showFaultPanelSheet = true },
                 onEditProfileClick = { currentTab = AppTab.SETTINGS },
                 onToggleDarkTheme = viewModel::toggleDarkTheme,
-                onSelectYear = viewModel::selectYear,
-                onSelectYearMonth = viewModel::selectYearMonth,
                 onSelectMonth = viewModel::selectMonth,
-                onCreateEmptyForYearMonth = viewModel::createEmptyMonthForYearMonth,
-                onCloneIntoYearMonth = { targetYm -> viewModel.cloneIntoYearMonth(targetYm) },
-                onCloseMonthAndRollover = viewModel::closeMonthAndRollover,
-                onReopenMonth = viewModel::reopenMonth,
                 onCreateMonth = { title, salary, clone ->
                     if (clone) {
                         viewModel.cloneCurrentMonth(title, salary)
@@ -256,21 +340,21 @@ private fun MainBudgetShell(
                     }
                 },
                 onBaseSalaryChange = viewModel::updateMonthlyIncome,
-                onSalaryReceiptChange = viewModel::setSalaryReceipt,
+                onBaseSalaryCommitNow = viewModel::commitMonthlyIncomeNow,
                 onExtraIncentivesChange = viewModel::updateExtraIncentives,
                 onAddIncomeEntry = viewModel::addIncomeEntry,
                 onUpdateIncomeEntry = viewModel::updateIncomeEntry,
-                onIncomeEntryReceiptChange = viewModel::setIncomeEntryReceipt,
+                onToggleIncomeReceived = viewModel::toggleIncomeReceived,
                 onDeleteIncomeEntry = viewModel::deleteIncomeEntry,
                 onToggleSubItemPaid = viewModel::toggleSubItemPaid,
                 onSetSubItemPayment = viewModel::setSubItemPayment,
-                onUpdateSubItemDueDate = viewModel::updateSubItemDueDate,
                 onToggleCategoryExpanded = viewModel::toggleCategoryExpanded,
                 onAddCategory = viewModel::addCategory,
                 onUpdateCategory = viewModel::updateCategory,
                 onDeleteCategory = viewModel::deleteCategory,
                 onAddSubItem = viewModel::addSubItem,
-                onUpdateSubItemAmount = viewModel::updateSubItemAmount,
+                onUpdateSubItemAmountDebounced = viewModel::updateSubItemAmountDebounced,
+                onCommitSubItemAmountNow = viewModel::commitSubItemAmountNow,
                 onUpdateSubItemDetails = viewModel::updateSubItemDetails,
                 onDeleteSubItem = viewModel::deleteSubItem,
                 modifier = Modifier
@@ -284,29 +368,28 @@ private fun MainBudgetShell(
                 sendState = chatSendState,
                 onSendMessage = viewModel::sendChatMessage,
                 onClearHistory = viewModel::clearChatHistory,
-                hasGeminiApiKey = hasGeminiApiKey,
-                geminiModel = geminiModel,
-                onOpenSettings = { currentTab = AppTab.SETTINGS },
+                isFirebaseReady = isFirebaseReady,
+                fallbackNotice = fallbackNotice,
+                onDismissFallbackNotice = viewModel::dismissFallbackNotice,
+                pendingPreviews = pendingStatementPreviews,
+                onAttachFile = { uri, mime, name ->
+                    viewModel.analyzeChatAttachment(context.contentResolver, uri, mime, name)
+                },
+                onApplyPreview = viewModel::applyStatementPreview,
+                onDismissPreview = viewModel::dismissStatementPreview,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
             )
 
             AppTab.SETTINGS -> SettingsScreen(
-                userName = localDisplayName,
-                userEmail = localSubtitle,
-                localAvatarPath = localAvatarPath,
-                avatarUpdatedAt = avatarUpdatedAt,
-                onPickAvatarUri = { uri -> viewModel.saveAvatarFromUri(context, uri) },
-                onRemoveAvatar = { viewModel.removeAvatar(context) },
+                userName = effectiveUserName,
+                userEmail = effectiveUserEmail,
+                userAvatarUrl = userAvatarUrl,
                 isDarkTheme = isDarkTheme,
-                geminiApiKey = geminiApiKey,
-                geminiModel = geminiModel,
-                onSaveGeminiSettings = viewModel::saveGeminiSettings,
-                onClearGeminiApiKey = viewModel::clearGeminiApiKey,
-                onExportBackupJson = viewModel::exportBackupJson,
-                onImportBackupJson = viewModel::importBackupJson,
-                onNotifyMessage = viewModel::notifyMessage,
+                isFirebaseReady = isFirebaseReady,
+                isSignedInWithGoogle = isSignedInWithGoogle,
+                preferences = preferences,
                 crashCount = crashes.size,
                 onOpenFaultPanel = { showFaultPanelSheet = true },
                 onUpdateLocalProfile = viewModel::updateLocalProfile,
@@ -323,6 +406,12 @@ private fun MainBudgetShell(
                 },
                 onDeleteMonth = viewModel::deleteMonth,
                 onRestoreDefaultDecember = viewModel::createDefaultDecemberTemplate,
+                onSwitchToGoogleSignIn = onSwitchToGoogleSignIn,
+                onSignOut = {
+                    signOutFromGoogle(context, credentialManager, scope) {
+                        scope.launch { preferences.setGuestMode(false) }
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -367,11 +456,15 @@ private fun MainBudgetShell(
                     messages = chatMessages,
                     sendState = chatSendState,
                     onSendMessage = viewModel::sendChatMessage,
-                    hasGeminiApiKey = hasGeminiApiKey,
-                    onOpenSettings = {
-                        showQuickChatSheet = false
-                        currentTab = AppTab.SETTINGS
+                    isFirebaseReady = isFirebaseReady,
+                    fallbackNotice = fallbackNotice,
+                    onDismissFallbackNotice = viewModel::dismissFallbackNotice,
+                    pendingPreviews = pendingStatementPreviews,
+                    onAttachFile = { uri, mime, name ->
+                        viewModel.analyzeChatAttachment(context.contentResolver, uri, mime, name)
                     },
+                    onApplyPreview = viewModel::applyStatementPreview,
+                    onDismissPreview = viewModel::dismissStatementPreview,
                     modifier = Modifier.weight(1f)
                 )
             }

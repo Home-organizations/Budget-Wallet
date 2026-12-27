@@ -5,23 +5,14 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(
-    tableName = "months",
-    indices = [Index(value = ["yearMonth"], unique = true)]
-)
+@Entity(tableName = "months")
 data class MonthEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val title: String,
     val monthlyIncome: Double,
     val extraIncentives: Double? = null,
-    val createdAt: Long = System.currentTimeMillis(),
-    val yearMonth: String = "",
-    val year: Int = 2026,
-    val month: Int = 12,
-    val salaryReceived: Boolean = false,
-    val salaryReceivedDate: Long? = null,
-    val isClosed: Boolean = false,
-    val closedAt: Long? = null
+    val yearMonth: String? = null, // e.g. "2026-12", "2027-01"
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Entity(
@@ -34,7 +25,7 @@ data class MonthEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("monthId"), Index("yearMonth")]
+    indices = [Index("monthId")]
 )
 data class IncomeEntryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -42,10 +33,8 @@ data class IncomeEntryEntity(
     val name: String,
     val type: String,
     val amount: Double,
-    val createdAt: Long = System.currentTimeMillis(),
-    val yearMonth: String = "",
-    val isReceived: Boolean = false,
-    val receivedDate: Long? = null
+    val isReceived: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Entity(
@@ -58,7 +47,7 @@ data class IncomeEntryEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("monthId"), Index("yearMonth")]
+    indices = [Index("monthId")]
 )
 data class CategoryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -66,8 +55,7 @@ data class CategoryEntity(
     val name: String,
     val colorHex: String,
     val sortOrder: Int = 0,
-    val isExpanded: Boolean = true,
-    val yearMonth: String = ""
+    val isExpanded: Boolean = true
 )
 
 @Entity(
@@ -80,7 +68,7 @@ data class CategoryEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("categoryId"), Index("yearMonth")]
+    indices = [Index("categoryId")]
 )
 data class SubItemEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -91,11 +79,13 @@ data class SubItemEntity(
     val sortOrder: Int = 0,
     val paidAmount: Double = 0.0,
     val isMarkedPaid: Boolean = false,
-    val yearMonth: String = "",
-    val dueDate: Long? = null,
-    val paidDate: Long? = null,
-    val recurrenceMonths: Int = 1,
-    val recurrenceAnchorYearMonth: String? = null
+    val isRecurring: Boolean = false,
+    val isInstallment: Boolean = false,
+    val installmentTotalMonths: Int? = null,
+    val installmentRemainingMonths: Int? = null,
+    val installmentEndMonth: String? = null, // e.g. "2028-03"
+    val dueDayOfMonth: Int? = null,
+    val seriesId: String? = null
 )
 
 @Entity(tableName = "chat_messages")

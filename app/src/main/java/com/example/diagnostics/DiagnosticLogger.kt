@@ -158,6 +158,7 @@ object DiagnosticLogger {
 
         // Persist critical/recent events safely off the main thread so logs survive quick restarts
         if (category == DiagnosticCategory.ERROR ||
+            category == DiagnosticCategory.AUTH ||
             category == DiagnosticCategory.AVATAR ||
             category == DiagnosticCategory.AI ||
             category == DiagnosticCategory.REPORT ||

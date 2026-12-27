@@ -28,8 +28,14 @@ import com.example.data.local.CategoryWithItems
 import com.example.data.local.PaymentStatus
 import com.example.data.local.effectivePaidAmount
 import com.example.data.local.paymentStatus
+import com.example.data.local.dueDate
+import com.example.data.local.isClosed
+import com.example.data.local.paidDate
+import com.example.data.local.receivedDate
 import com.example.data.local.recurrence
 import com.example.data.local.remainingAmount
+import com.example.data.local.salaryReceived
+import com.example.data.local.salaryReceivedDate
 import com.example.util.formatCurrency
 import com.example.util.formatFullArabicDate
 import com.example.util.formatPercent
@@ -383,7 +389,10 @@ object ReportImageRenderer {
                         val statusColor = when (status) {
                             PaymentStatus.PAID -> COLOR_SURPLUS
                             PaymentStatus.PARTIAL -> COLOR_GOLD
-                            PaymentStatus.UNPAID -> if (item.dueDate != null && isOverdueDate(item.dueDate)) COLOR_DEFICIT else COLOR_TEXT_MUTED
+                            PaymentStatus.UNPAID -> {
+                                val due = item.dueDate
+                                if (due != null && isOverdueDate(due)) COLOR_DEFICIT else COLOR_TEXT_MUTED
+                            }
                         }
                         val nameW = (innerWidth * 0.66f).roundToInt()
                         val nameLayout = makeRtlLayout(item.name, bodyBoldPaint, nameW)
@@ -430,7 +439,8 @@ object ReportImageRenderer {
             }
             PaymentStatus.PARTIAL -> "جزئي • مدفوع ${formatCurrency(item.effectivePaidAmount())} • متبقي ${formatCurrency(item.remainingAmount())}"
             PaymentStatus.UNPAID -> {
-                if (item.dueDate != null && isOverdueDate(item.dueDate)) "متأخر عن الاستحقاق" else "غير مدفوع"
+                val due = item.dueDate
+                if (due != null && isOverdueDate(due)) "متأخر عن الاستحقاق" else "غير مدفوع"
             }
         }
         val duePart = item.dueDate?.let { " • استحقاق: ${formatFullArabicDate(it)}" }.orEmpty()

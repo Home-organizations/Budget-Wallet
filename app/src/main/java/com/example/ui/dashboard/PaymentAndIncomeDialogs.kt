@@ -17,12 +17,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,10 +50,8 @@ import com.example.data.local.paymentStatus
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.TABULAR_NUMS
 import com.example.util.formatCurrency
-import com.example.util.formatFullArabicDate
 import com.example.util.formatPlainNumberForInput
 import com.example.util.parseLocalizedDouble
-import com.example.util.startOfTodayMillis
 import kotlin.math.max
 import kotlin.math.roundToLong
 
@@ -64,12 +60,10 @@ import kotlin.math.roundToLong
 fun PaymentStatusDialog(
     item: SubItemEntity,
     onDismiss: () -> Unit,
-    onSave: (paidAmount: Double, isMarkedPaid: Boolean, paidDate: Long?) -> Unit
+    onSave: (paidAmount: Double, isMarkedPaid: Boolean) -> Unit
 ) {
     val initialStatus = item.paymentStatus()
     var selectedStatus by remember(item.id) { mutableStateOf(initialStatus) }
-    var paidDate by remember(item.id) { mutableStateOf(item.paidDate) }
-    var showPaidDatePicker by remember { mutableStateOf(false) }
     var paidText by remember(item.id) {
         mutableStateOf(
             when (initialStatus) {
@@ -125,7 +119,6 @@ fun PaymentStatusDialog(
                         color = AsserTheme.colors.gold,
                         onClick = {
                             selectedStatus = PaymentStatus.PARTIAL
-                            if (paidDate == null) paidDate = startOfTodayMillis()
                             if (paidText.isBlank() && item.amount > 0.0) {
                                 paidText = formatPlainNumberForInput((item.amount * 0.5).roundToLong().toDouble())
                             }
@@ -136,30 +129,9 @@ fun PaymentStatusDialog(
                         label = "تم الدفع",
                         selected = selectedStatus == PaymentStatus.PAID,
                         color = AsserTheme.colors.surplus,
-                        onClick = {
-                            selectedStatus = PaymentStatus.PAID
-                            if (paidDate == null) paidDate = startOfTodayMillis()
-                        },
+                        onClick = { selectedStatus = PaymentStatus.PAID },
                         modifier = Modifier.weight(1f)
                     )
-                }
-
-                if (selectedStatus != PaymentStatus.UNPAID) {
-                    OutlinedButton(
-                        onClick = { showPaidDatePicker = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CalendarToday,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "تاريخ الدفع: ${formatFullArabicDate(paidDate ?: startOfTodayMillis())}"
-                        )
-                    }
                 }
 
                 if (selectedStatus == PaymentStatus.PARTIAL) {
@@ -235,9 +207,9 @@ fun PaymentStatusDialog(
             Button(
                 onClick = {
                     when (selectedStatus) {
-                        PaymentStatus.UNPAID -> onSave(0.0, false, null)
-                        PaymentStatus.PARTIAL -> onSave(parsedPartial, false, paidDate ?: startOfTodayMillis())
-                        PaymentStatus.PAID -> onSave(item.amount, true, paidDate ?: startOfTodayMillis())
+                        PaymentStatus.UNPAID -> onSave(0.0, false)
+                        PaymentStatus.PARTIAL -> onSave(parsedPartial, false)
+                        PaymentStatus.PAID -> onSave(item.amount, true)
                     }
                 },
                 modifier = Modifier.testTag("save_payment_button")
@@ -251,14 +223,6 @@ fun PaymentStatusDialog(
             }
         }
     )
-
-    if (showPaidDatePicker) {
-        ArabicDatePickerModal(
-            initialLocalDateMillis = paidDate ?: startOfTodayMillis(),
-            onDateSelected = { picked -> paidDate = picked },
-            onDismiss = { showPaidDatePicker = false }
-        )
-    }
 }
 
 @Composable
@@ -311,7 +275,7 @@ private fun StatusChoiceChip(
 fun IncomeEntryDialog(
     existingEntry: IncomeEntryEntity?,
     onDismiss: () -> Unit,
-    onSave: (name: String, type: String, amount: Double, isReceived: Boolean, receivedDate: Long?) -> Unit,
+    onSave: (name: String, type: String, amount: Double, isReceived: Boolean) -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
     var name by remember(existingEntry) { mutableStateOf(existingEntry?.name.orEmpty()) }
@@ -323,9 +287,9 @@ fun IncomeEntryDialog(
             if (existingEntry != null) formatPlainNumberForInput(existingEntry.amount) else ""
         )
     }
-    var isReceived by remember(existingEntry) { mutableStateOf(existingEntry?.isReceived ?: false) }
-    var receivedDate by remember(existingEntry) { mutableStateOf(existingEntry?.receivedDate) }
-    var showDatePicker by remember { mutableStateOf(false) }
+    var isReceived by remember(existingEntry) {
+        mutableStateOf(existingEntry?.isReceived ?: true)
+    }
 
     val parsedAmount = parseLocalizedDouble(amountText) ?: 0.0
 
@@ -366,6 +330,45 @@ fun IncomeEntryDialog(
                         .testTag("income_entry_amount_input")
                 )
 
+                // Received vs Expected toggle
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = AsserTheme.colors.inputBackground,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isReceived) AsserTheme.colors.surplus.copy(alpha = 0.5f)
+                        else AsserTheme.colors.gold.copy(alpha = 0.5f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isReceived) "تم الاستلام فعلياً (كاش)" else "دخل متوقع (لم يُستلم بعد)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isReceived) AsserTheme.colors.surplus else AsserTheme.colors.gold
+                            )
+                            Text(
+                                text = if (isReceived) "يدخل في الرصيد الفعلي الكاش" else "يظهر في الوضع المتوقع فقط",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = isReceived,
+                            onCheckedChange = { isReceived = it },
+                            modifier = Modifier.testTag("income_received_switch")
+                        )
+                    }
+                }
+
                 Text(
                     text = "نوع الدخل:",
                     style = MaterialTheme.typography.labelLarge,
@@ -381,49 +384,6 @@ fun IncomeEntryDialog(
                             selected = selectedType == typeLabel,
                             onClick = { selectedType = typeLabel },
                             label = { Text(typeLabel) }
-                        )
-                    }
-                }
-
-                // Receipt checkbox + deposit date selector
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            isReceived = !isReceived
-                            receivedDate = if (isReceived) (receivedDate ?: startOfTodayMillis()) else null
-                        }
-                        .padding(vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(
-                        checked = isReceived,
-                        onCheckedChange = { checked ->
-                            isReceived = checked
-                            receivedDate = if (checked) (receivedDate ?: startOfTodayMillis()) else null
-                        }
-                    )
-                    Text(
-                        text = "تم الاستلام / نزل في الحساب",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-
-                if (isReceived) {
-                    OutlinedButton(
-                        onClick = { showDatePicker = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CalendarToday,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "تاريخ النزول: ${formatFullArabicDate(receivedDate ?: startOfTodayMillis())}"
                         )
                     }
                 }
@@ -452,13 +412,7 @@ fun IncomeEntryDialog(
             Button(
                 onClick = {
                     if (name.isNotBlank() && parsedAmount > 0.0) {
-                        onSave(
-                            name.trim(),
-                            selectedType,
-                            parsedAmount,
-                            isReceived,
-                            if (isReceived) (receivedDate ?: startOfTodayMillis()) else null
-                        )
+                        onSave(name.trim(), selectedType, parsedAmount, isReceived)
                     }
                 },
                 enabled = name.isNotBlank() && parsedAmount > 0.0,
@@ -473,12 +427,4 @@ fun IncomeEntryDialog(
             }
         }
     )
-
-    if (showDatePicker) {
-        ArabicDatePickerModal(
-            initialLocalDateMillis = receivedDate ?: startOfTodayMillis(),
-            onDateSelected = { picked -> receivedDate = picked },
-            onDismiss = { showDatePicker = false }
-        )
-    }
 }

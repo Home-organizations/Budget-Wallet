@@ -16,22 +16,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,14 +50,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CategoryEntity
-import com.example.data.local.ExpenseRecurrence
 import com.example.data.local.MonthEntity
 import com.example.data.local.SubItemEntity
-import com.example.data.local.recurrence
 import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.PresetCategoryColors
 import com.example.util.formatCurrency
-import com.example.util.formatFullArabicDate
 import com.example.util.formatPlainNumberForInput
 import com.example.util.parseHexColor
 import com.example.util.parseLocalizedDouble
@@ -179,13 +173,13 @@ fun CategoryEditorDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubItemEditorDialog(
     categoryName: String,
+    activeYearMonth: String?,
     existingItem: SubItemEntity?,
     onDismiss: () -> Unit,
-    onSave: (name: String, amount: Double, maxSlider: Double?, dueDate: Long?, recurrenceMonths: Int) -> Unit
+    onSave: (spec: com.example.data.local.SubItemSpec, applyToFutureMonths: Boolean) -> Unit
 ) {
     var name by remember(existingItem) { mutableStateOf(existingItem?.name.orEmpty()) }
     var amountText by remember(existingItem) {
@@ -198,12 +192,25 @@ fun SubItemEditorDialog(
             if (existingItem != null) formatPlainNumberForInput(existingItem.maxSlider) else ""
         )
     }
-    var dueDate by remember(existingItem) { mutableStateOf(existingItem?.dueDate) }
-    var showDueDatePicker by remember { mutableStateOf(false) }
-    var selectedRecurrence by remember(existingItem) {
-        mutableStateOf(existingItem?.recurrence() ?: ExpenseRecurrence.MONTHLY)
+    var isRecurring by remember(existingItem) { mutableStateOf(existingItem?.isRecurring ?: false) }
+    var isInstallment by remember(existingItem) { mutableStateOf(existingItem?.isInstallment ?: false) }
+    var totalMonthsText by remember(existingItem) {
+        mutableStateOf(existingItem?.installmentTotalMonths?.toString().orEmpty())
     }
-    var recurrenceMenuExpanded by remember { mutableStateOf(false) }
+    var remainingMonthsText by remember(existingItem) {
+        mutableStateOf(existingItem?.installmentRemainingMonths?.toString().orEmpty())
+    }
+    var dueDayText by remember(existingItem) {
+        mutableStateOf(existingItem?.dueDayOfMonth?.toString().orEmpty())
+    }
+    var applyToFutureMonths by remember(existingItem) { mutableStateOf(false) }
+
+    val parsedTotalMonths = totalMonthsText.toIntOrNull()?.takeIf { it > 0 }
+    val parsedRemainingMonths = remainingMonthsText.toIntOrNull()?.takeIf { it > 0 } ?: parsedTotalMonths
+    val previewEndYm = if (isInstallment) {
+        com.example.data.local.computeInstallmentEndMonth(activeYearMonth, parsedRemainingMonths)
+    } else null
+    val showScopeChoice = existingItem != null && (existingItem.isRecurring || existingItem.isInstallment)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -222,91 +229,218 @@ fun SubItemEditorDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("اسم البند") },
-                    placeholder = { Text("مثال: اشتراك الإنترنت") },
-                    singleLine = true,
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("subitem_name_input")
-                )
-
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("القيمة (ج)") },
-                    placeholder = { Text("0") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("subitem_amount_input")
-                )
-
-                OutlinedTextField(
-                    value = maxSliderText,
-                    onValueChange = { maxSliderText = it },
-                    label = { Text("الحد الأقصى للسلايدر (اختياري)") },
-                    placeholder = { Text("يحسب تلقائياً عند تركه فارغاً") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Recurrence / Frequency Dropdown (تكرار الالتزام)
-                ExposedDropdownMenuBox(
-                    expanded = recurrenceMenuExpanded,
-                    onExpandedChange = { recurrenceMenuExpanded = !recurrenceMenuExpanded },
-                    modifier = Modifier.fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    @Suppress("DEPRECATION")
                     OutlinedTextField(
-                        value = selectedRecurrence.labelAr,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("تكرار الالتزام") },
-                        trailingIcon = {
-                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = recurrenceMenuExpanded)
-                        },
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("اسم البند") },
+                        placeholder = { Text("مثال: اشتراك الإنترنت أو قسط تلفاز") },
+                        singleLine = true,
                         modifier = Modifier
-                            .menuAnchor()
                             .fillMaxWidth()
-                            .testTag("subitem_recurrence_dropdown")
+                            .testTag("subitem_name_input")
                     )
-                    ExposedDropdownMenu(
-                        expanded = recurrenceMenuExpanded,
-                        onDismissRequest = { recurrenceMenuExpanded = false }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = { amountText = it },
+                            label = { Text("القيمة (ج)") },
+                            placeholder = { Text("0") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("subitem_amount_input")
+                        )
+                        OutlinedTextField(
+                            value = dueDayText,
+                            onValueChange = { raw ->
+                                dueDayText = raw.filter { it.isDigit() }.take(2)
+                            },
+                            label = { Text("يوم الاستحقاق") },
+                            placeholder = { Text("20") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.width(108.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = maxSliderText,
+                        onValueChange = { maxSliderText = it },
+                        label = { Text("الحد الأقصى للسلايدر (اختياري)") },
+                        placeholder = { Text("يحسب تلقائياً") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    // Recurrence / Installment controls
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = AsserTheme.colors.inputBackground,
+                        border = BorderStroke(1.dp, AsserTheme.colors.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        ExpenseRecurrence.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.labelAr) },
-                                onClick = {
-                                    selectedRecurrence = option
-                                    recurrenceMenuExpanded = false
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        isRecurring = !isRecurring
+                                        if (isRecurring) isInstallment = false
+                                    },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isRecurring,
+                                    onCheckedChange = {
+                                        isRecurring = it
+                                        if (it) isInstallment = false
+                                    }
+                                )
+                                Text(
+                                    text = "التزام شهري متكرر تلقائياً",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        isInstallment = !isInstallment
+                                        if (isInstallment) isRecurring = false
+                                    },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isInstallment,
+                                    onCheckedChange = {
+                                        isInstallment = it
+                                        if (it) isRecurring = false
+                                    }
+                                )
+                                Text(
+                                    text = "قسط محدد المدة (يتوقف تلقائياً)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            if (isInstallment) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = totalMonthsText,
+                                        onValueChange = { raw ->
+                                            totalMonthsText = raw.filter { it.isDigit() }.take(3)
+                                            if (remainingMonthsText.isBlank()) {
+                                                remainingMonthsText = totalMonthsText
+                                            }
+                                        },
+                                        label = { Text("إجمالي الشهور") },
+                                        placeholder = { Text("15") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = remainingMonthsText,
+                                        onValueChange = { raw ->
+                                            remainingMonthsText = raw.filter { it.isDigit() }.take(3)
+                                        },
+                                        label = { Text("المتبقي") },
+                                        placeholder = { Text("15") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
-                            )
+                                com.example.data.local.formatYearMonthArabic(previewEndYm)?.let { endLabel ->
+                                    Text(
+                                        text = "ينتهي القسط تلقائياً بعد: $endLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
-                OutlinedButton(
-                    onClick = { showDueDatePicker = true },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CalendarToday,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = dueDate?.let { "تاريخ الاستحقاق: ${formatFullArabicDate(it)}" }
-                            ?: "تحديد تاريخ الاستحقاق (اختياري)"
-                    )
+                    // Edit scope prompt for recurring / installment items
+                    if (showScopeChoice) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "نطاق تطبيق التعديل:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    onClick = { applyToFutureMonths = false },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (!applyToFutureMonths) MaterialTheme.colorScheme.primaryContainer else AsserTheme.colors.inputBackground,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (!applyToFutureMonths) MaterialTheme.colorScheme.primary else AsserTheme.colors.cardBorder
+                                    )
+                                ) {
+                                    Text(
+                                        text = "هذا الشهر فقط",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (!applyToFutureMonths) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (!applyToFutureMonths) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                    )
+                                }
+                                Surface(
+                                    onClick = { applyToFutureMonths = true },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (applyToFutureMonths) MaterialTheme.colorScheme.primaryContainer else AsserTheme.colors.inputBackground,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (applyToFutureMonths) MaterialTheme.colorScheme.primary else AsserTheme.colors.cardBorder
+                                    )
+                                ) {
+                                    Text(
+                                        text = "والشهور القادمة",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (applyToFutureMonths) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (applyToFutureMonths) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -315,8 +449,21 @@ fun SubItemEditorDialog(
                 onClick = {
                     val amount = parseLocalizedDouble(amountText) ?: 0.0
                     val maxSlider = parseLocalizedDouble(maxSliderText)
+                    val dueDay = dueDayText.toIntOrNull()?.takeIf { it in 1..31 }
                     if (name.isNotBlank()) {
-                        onSave(name.trim(), amount, maxSlider, dueDate, selectedRecurrence.months)
+                        onSave(
+                            com.example.data.local.SubItemSpec(
+                                name = name.trim(),
+                                amount = amount,
+                                maxSlider = maxSlider,
+                                isRecurring = isRecurring,
+                                isInstallment = isInstallment,
+                                installmentTotalMonths = parsedTotalMonths,
+                                installmentRemainingMonths = parsedRemainingMonths,
+                                dueDayOfMonth = dueDay
+                            ),
+                            applyToFutureMonths
+                        )
                     }
                 },
                 enabled = name.isNotBlank(),
@@ -331,15 +478,6 @@ fun SubItemEditorDialog(
             }
         }
     )
-
-    if (showDueDatePicker) {
-        ArabicDatePickerModal(
-            initialLocalDateMillis = dueDate,
-            onDateSelected = { picked -> dueDate = picked },
-            onDismiss = { showDueDatePicker = false },
-            onClearDate = { dueDate = null }
-        )
-    }
 }
 
 @Composable
