@@ -54,9 +54,11 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.isFirebaseReady
 import com.example.auth.signOutFromGoogle
+import com.example.data.ai.BudgetAiService
 import com.example.data.local.AsserWalletDatabase
 import com.example.data.local.BudgetRepository
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.SecureKeyStore
 import com.example.diagnostics.CrashReportManager
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
@@ -89,6 +91,10 @@ fun AsserWalletAppRoot() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val preferences = remember(context) { PreferencesRepository(context.applicationContext) }
+    val secureKeyStore = remember(context) { SecureKeyStore(context.applicationContext) }
+    var hasPersonalApiKey by remember(secureKeyStore) {
+        mutableStateOf(secureKeyStore.getGeminiApiKey().isNotBlank())
+    }
     val isDarkTheme by preferences.isDarkTheme.collectAsStateWithLifecycle(initialValue = true)
     val isGuestMode by preferences.isGuestMode.collectAsStateWithLifecycle(initialValue = false)
     val firebaseReady = remember(context) { isFirebaseReady(context) }
@@ -164,7 +170,10 @@ fun AsserWalletAppRoot() {
                             val db = AsserWalletDatabase.getInstance(appContext)
                             BudgetViewModel(
                                 repository = BudgetRepository(db.budgetDao()),
-                                preferences = preferences
+                                preferences = preferences,
+                                aiService = BudgetAiService(
+                                    personalApiKeyProvider = { secureKeyStore.getGeminiApiKey() }
+                                )
                             )
                         }
                     }
@@ -175,6 +184,9 @@ fun AsserWalletAppRoot() {
                     userEmail = userEmail,
                     userAvatarUrl = userAvatarUrl,
                     isFirebaseReady = firebaseReady,
+                    hasPersonalApiKey = hasPersonalApiKey,
+                    secureKeyStore = secureKeyStore,
+                    onGeminiKeyChanged = { hasPersonalApiKey = it },
                     isSignedInWithGoogle = signedInWithGoogle,
                     preferences = preferences,
                     onSwitchToGoogleSignIn = {
@@ -197,6 +209,9 @@ private fun MainAuthenticatedShell(
     userEmail: String,
     userAvatarUrl: String?,
     isFirebaseReady: Boolean,
+    hasPersonalApiKey: Boolean,
+    secureKeyStore: SecureKeyStore,
+    onGeminiKeyChanged: (Boolean) -> Unit,
     isSignedInWithGoogle: Boolean,
     preferences: PreferencesRepository,
     onSwitchToGoogleSignIn: () -> Unit,
@@ -369,6 +384,7 @@ private fun MainAuthenticatedShell(
                 onSendMessage = viewModel::sendChatMessage,
                 onClearHistory = viewModel::clearChatHistory,
                 isFirebaseReady = isFirebaseReady,
+                hasPersonalApiKey = hasPersonalApiKey,
                 fallbackNotice = fallbackNotice,
                 onDismissFallbackNotice = viewModel::dismissFallbackNotice,
                 pendingPreviews = pendingStatementPreviews,
@@ -388,6 +404,9 @@ private fun MainAuthenticatedShell(
                 userAvatarUrl = userAvatarUrl,
                 isDarkTheme = isDarkTheme,
                 isFirebaseReady = isFirebaseReady,
+                hasPersonalApiKey = hasPersonalApiKey,
+                secureKeyStore = secureKeyStore,
+                onGeminiKeyChanged = onGeminiKeyChanged,
                 isSignedInWithGoogle = isSignedInWithGoogle,
                 preferences = preferences,
                 crashCount = crashes.size,
@@ -457,6 +476,7 @@ private fun MainAuthenticatedShell(
                     sendState = chatSendState,
                     onSendMessage = viewModel::sendChatMessage,
                     isFirebaseReady = isFirebaseReady,
+                    hasPersonalApiKey = hasPersonalApiKey,
                     fallbackNotice = fallbackNotice,
                     onDismissFallbackNotice = viewModel::dismissFallbackNotice,
                     pendingPreviews = pendingStatementPreviews,

@@ -28,14 +28,8 @@ import com.example.data.local.CategoryWithItems
 import com.example.data.local.PaymentStatus
 import com.example.data.local.effectivePaidAmount
 import com.example.data.local.paymentStatus
-import com.example.data.local.dueDate
-import com.example.data.local.isClosed
-import com.example.data.local.paidDate
-import com.example.data.local.receivedDate
 import com.example.data.local.recurrence
 import com.example.data.local.remainingAmount
-import com.example.data.local.salaryReceived
-import com.example.data.local.salaryReceivedDate
 import com.example.util.formatCurrency
 import com.example.util.formatFullArabicDate
 import com.example.util.formatPercent

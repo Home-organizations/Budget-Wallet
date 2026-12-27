@@ -19,14 +19,15 @@ data class BackupSummary(
 )
 
 /**
- * Exports and restores AsserWallet Room v3 database records as versioned JSON.
+ * Exports and restores AsserWallet Room v5 database records as versioned JSON.
  * - Runs completely on Dispatchers.IO.
  * - Explicitly excludes SecureKeyStore secrets and OAuth tokens.
- * - Validates JSON schema before clearing/replacing data inside a single DB transaction.
+ * - Supports both camelCase and snake_case keys (and nested categories/items arrays)
+ *   so older backup files restore cleanly without dropping items.
  */
 object LocalBackupManager {
     private const val BACKUP_FORMAT = "asserwallet_local_backup"
-    private const val BACKUP_SCHEMA_VERSION = 3
+    private const val BACKUP_SCHEMA_VERSION = 5
     private const val MAX_BACKUP_BYTES = 15L * 1024L * 1024L
 
     suspend fun exportToUri(
@@ -56,6 +57,9 @@ object LocalBackupManager {
                         put("monthlyIncome", m.monthlyIncome)
                         if (m.extraIncentives != null) put("extraIncentives", m.extraIncentives)
                         if (m.yearMonth != null) put("yearMonth", m.yearMonth)
+                        put("isClosed", m.isClosed)
+                        put("salaryReceived", m.salaryReceived)
+                        if (m.salaryReceivedDate != null) put("salaryReceivedDate", m.salaryReceivedDate)
                         put("createdAt", m.createdAt)
                     }
                 )
@@ -69,6 +73,7 @@ object LocalBackupManager {
                             put("type", entry.type)
                             put("amount", entry.amount)
                             put("isReceived", entry.isReceived)
+                            if (entry.receivedDate != null) put("receivedDate", entry.receivedDate)
                             put("createdAt", entry.createdAt)
                         }
                     )
@@ -97,6 +102,8 @@ object LocalBackupManager {
                                 put("sortOrder", item.sortOrder)
                                 put("paidAmount", item.paidAmount)
                                 put("isMarkedPaid", item.isMarkedPaid)
+                                if (item.paidDate != null) put("paidDate", item.paidDate)
+                                if (item.dueDate != null) put("dueDate", item.dueDate)
                                 put("isRecurring", item.isRecurring)
                                 put("isInstallment", item.isInstallment)
                                 if (item.installmentTotalMonths != null) {
@@ -202,25 +209,31 @@ object LocalBackupManager {
             val monthsArr = root.optJSONArray("months")
                 ?: throw IllegalArgumentException("ملف النسخة الاحتياطية غير صالح (لا يحتوي على جدول الشهور).")
 
-            if (format.isNotBlank() && format != BACKUP_FORMAT) {
+            if (format.isNotBlank() && format != BACKUP_FORMAT && !format.startsWith("asserwallet")) {
                 throw IllegalArgumentException("صيغة الملف غير متوافقة مع AsserWallet ($format).")
             }
             if (monthsArr.length() == 0) {
                 throw IllegalArgumentException("ملف النسخة الاحتياطية فارغ (0 شهور).")
             }
 
-            val incomeArr = root.optJSONArray("incomeEntries") ?: JSONArray()
-            val categoriesArr = root.optJSONArray("categories") ?: JSONArray()
-            val itemsArr = root.optJSONArray("subItems") ?: JSONArray()
-            val chatArr = root.optJSONArray("chatMessages") ?: JSONArray()
+            // Support camelCase, snake_case, and nested categories/items arrays from older versions.
+            val incomeArr = root.optFirstArray("incomeEntries", "income_entries", "incomes")
+            val categoriesArr = root.optFirstArray("categories")
+            val itemsArr = root.optFirstArray("subItems", "sub_items", "items")
+            val chatArr = root.optFirstArray("chatMessages", "chat_messages", "messages")
 
-            // Parse & validate all records in memory BEFORE modifying the live DB.
             val parsedMonths = mutableListOf<MonthEntity>()
             val validMonthIds = mutableSetOf<Long>()
+            val parsedIncomes = mutableListOf<IncomeEntryEntity>()
+            val parsedCategories = mutableListOf<CategoryEntity>()
+            val validCategoryIds = mutableSetOf<Long>()
+            val parsedItems = mutableListOf<SubItemEntity>()
+
+            var syntheticCatId = 900_000L
             for (i in 0 until monthsArr.length()) {
                 val obj = monthsArr.getJSONObject(i)
                 val title = obj.optString("title").trim()
-                val monthlyIncome = obj.optDouble("monthlyIncome", Double.NaN)
+                val monthlyIncome = obj.optFirstDouble("monthlyIncome", "monthly_income") ?: Double.NaN
                 if (title.isBlank() || monthlyIncome.isNaN() || monthlyIncome < 0.0) {
                     throw IllegalArgumentException("بيانات شهر غير صالحة عند الفهرس $i.")
                 }
@@ -231,88 +244,94 @@ object LocalBackupManager {
                         id = id,
                         title = title,
                         monthlyIncome = monthlyIncome,
-                        extraIncentives = obj.optNullableDouble("extraIncentives"),
-                        yearMonth = obj.optNullableString("yearMonth"),
-                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                        extraIncentives = obj.optNullableDoubleAny("extraIncentives", "extra_incentives"),
+                        yearMonth = obj.optNullableStringAny("yearMonth", "year_month"),
+                        isClosed = obj.optBooleanAny(false, "isClosed", "is_closed"),
+                        salaryReceived = obj.optBooleanAny(true, "salaryReceived", "salary_received"),
+                        salaryReceivedDate = obj.optNullableLongAny("salaryReceivedDate", "salary_received_date"),
+                        createdAt = obj.optFirstLong("createdAt", "created_at") ?: System.currentTimeMillis()
                     )
                 )
+
+                // Handle nested income entries inside month object if present.
+                val nestedIncomes = obj.optFirstArray("incomeEntries", "income_entries")
+                for (j in 0 until nestedIncomes.length()) {
+                    val inc = nestedIncomes.optJSONObject(j) ?: continue
+                    parseIncomeEntry(inc, fallbackMonthId = id)?.let { parsedIncomes.add(it) }
+                }
+
+                // Handle nested categories (and their nested items) inside month object if present.
+                val nestedCats = obj.optFirstArray("categories")
+                for (j in 0 until nestedCats.length()) {
+                    val catObj = nestedCats.optJSONObject(j) ?: continue
+                    val catId = catObj.optLong("id", syntheticCatId++)
+                    val name = catObj.optString("name").trim()
+                    if (name.isBlank()) continue
+                    validCategoryIds.add(catId)
+                    parsedCategories.add(
+                        CategoryEntity(
+                            id = catId,
+                            monthId = id,
+                            name = name,
+                            colorHex = catObj.optNullableStringAny("colorHex", "color_hex") ?: "#3B82F6",
+                            sortOrder = catObj.optFirstInt("sortOrder", "sort_order") ?: j,
+                            isExpanded = catObj.optBooleanAny(true, "isExpanded", "is_expanded")
+                        )
+                    )
+                    val nestedItems = catObj.optFirstArray("items", "subItems", "sub_items")
+                    for (k in 0 until nestedItems.length()) {
+                        val itemObj = nestedItems.optJSONObject(k) ?: continue
+                        parseSubItem(itemObj, fallbackCategoryId = catId, fallbackSort = k)?.let { parsedItems.add(it) }
+                    }
+                }
             }
 
-            val parsedIncomes = mutableListOf<IncomeEntryEntity>()
+            // Top-level income entries
             for (i in 0 until incomeArr.length()) {
-                val obj = incomeArr.getJSONObject(i)
-                val mId = obj.optLong("monthId", -1L)
+                val obj = incomeArr.optJSONObject(i) ?: continue
+                val mId = obj.optFirstLong("monthId", "month_id") ?: -1L
                 if (mId !in validMonthIds) continue
-                val name = obj.optString("name").trim()
-                val amount = obj.optDouble("amount", Double.NaN)
-                if (name.isBlank() || amount.isNaN() || amount < 0.0) continue
-                parsedIncomes.add(
-                    IncomeEntryEntity(
-                        id = obj.optLong("id", 0L),
-                        monthId = mId,
-                        name = name,
-                        type = obj.optString("type").ifBlank { "دخل متنوع" },
-                        amount = amount,
-                        isReceived = obj.optBoolean("isReceived", true),
-                        createdAt = obj.optLong("createdAt", System.currentTimeMillis())
-                    )
-                )
+                parseIncomeEntry(obj, fallbackMonthId = mId)?.let { parsedIncomes.add(it) }
             }
 
-            val parsedCategories = mutableListOf<CategoryEntity>()
-            val validCategoryIds = mutableSetOf<Long>()
+            // Top-level categories
             for (i in 0 until categoriesArr.length()) {
-                val obj = categoriesArr.getJSONObject(i)
-                val mId = obj.optLong("monthId", -1L)
+                val obj = categoriesArr.optJSONObject(i) ?: continue
+                val mId = obj.optFirstLong("monthId", "month_id") ?: -1L
                 if (mId !in validMonthIds) continue
                 val name = obj.optString("name").trim()
                 if (name.isBlank()) continue
                 val id = obj.optLong("id", i + 1L)
-                validCategoryIds.add(id)
-                parsedCategories.add(
-                    CategoryEntity(
-                        id = id,
-                        monthId = mId,
-                        name = name,
-                        colorHex = obj.optString("colorHex").ifBlank { "#3B82F6" },
-                        sortOrder = obj.optInt("sortOrder", i),
-                        isExpanded = obj.optBoolean("isExpanded", true)
+                if (validCategoryIds.add(id)) {
+                    parsedCategories.add(
+                        CategoryEntity(
+                            id = id,
+                            monthId = mId,
+                            name = name,
+                            colorHex = obj.optNullableStringAny("colorHex", "color_hex") ?: "#3B82F6",
+                            sortOrder = obj.optFirstInt("sortOrder", "sort_order") ?: i,
+                            isExpanded = obj.optBooleanAny(true, "isExpanded", "is_expanded")
+                        )
                     )
-                )
+                }
+                val nestedItems = obj.optFirstArray("items", "subItems", "sub_items")
+                for (k in 0 until nestedItems.length()) {
+                    val itemObj = nestedItems.optJSONObject(k) ?: continue
+                    parseSubItem(itemObj, fallbackCategoryId = id, fallbackSort = k)?.let { parsedItems.add(it) }
+                }
             }
 
-            val parsedItems = mutableListOf<SubItemEntity>()
+            // Top-level sub-items
             for (i in 0 until itemsArr.length()) {
-                val obj = itemsArr.getJSONObject(i)
-                val cId = obj.optLong("categoryId", -1L)
+                val obj = itemsArr.optJSONObject(i) ?: continue
+                val cId = obj.optFirstLong("categoryId", "category_id") ?: -1L
                 if (cId !in validCategoryIds) continue
-                val name = obj.optString("name").trim()
-                val amount = obj.optDouble("amount", Double.NaN)
-                if (name.isBlank() || amount.isNaN() || amount < 0.0) continue
-                parsedItems.add(
-                    SubItemEntity(
-                        id = obj.optLong("id", 0L),
-                        categoryId = cId,
-                        name = name,
-                        amount = amount,
-                        maxSlider = obj.optDouble("maxSlider", amount.coerceAtLeast(1000.0)),
-                        sortOrder = obj.optInt("sortOrder", i),
-                        paidAmount = obj.optDouble("paidAmount", 0.0).coerceAtLeast(0.0),
-                        isMarkedPaid = obj.optBoolean("isMarkedPaid", false),
-                        isRecurring = obj.optBoolean("isRecurring", false),
-                        isInstallment = obj.optBoolean("isInstallment", false),
-                        installmentTotalMonths = obj.optNullableInt("installmentTotalMonths"),
-                        installmentRemainingMonths = obj.optNullableInt("installmentRemainingMonths"),
-                        installmentEndMonth = obj.optNullableString("installmentEndMonth"),
-                        dueDayOfMonth = obj.optNullableInt("dueDayOfMonth"),
-                        seriesId = obj.optNullableString("seriesId")
-                    )
-                )
+                parseSubItem(obj, fallbackCategoryId = cId, fallbackSort = i)?.let { parsedItems.add(it) }
             }
 
             val parsedMessages = mutableListOf<ChatMessageEntity>()
             for (i in 0 until chatArr.length()) {
-                val obj = chatArr.getJSONObject(i)
+                val obj = chatArr.optJSONObject(i) ?: continue
                 val role = obj.optString("role")
                 if (role != "user" && role != "assistant") continue
                 val content = obj.optString("content").trim()
@@ -321,16 +340,15 @@ object LocalBackupManager {
                     ChatMessageEntity(
                         role = role,
                         content = content,
-                        actionsSummary = obj.optNullableString("actionsSummary"),
-                        isError = obj.optBoolean("isError", false),
-                        timestampMs = obj.optLong("timestampMs", System.currentTimeMillis())
+                        actionsSummary = obj.optNullableStringAny("actionsSummary", "actions_summary"),
+                        isError = obj.optBooleanAny(false, "isError", "is_error"),
+                        timestampMs = obj.optFirstLong("timestampMs", "timestamp_ms") ?: System.currentTimeMillis()
                     )
                 )
             }
 
             val dao = db.budgetDao()
             val firstRestoredMonthId = db.withTransaction {
-                // Deleting months cascades cleanly to income_entries, categories, sub_items.
                 dao.getAllMonthsOrdered().forEach { dao.deleteMonthById(it.id) }
                 dao.clearChatMessages()
 
@@ -372,7 +390,7 @@ object LocalBackupManager {
             )
             DiagnosticLogger.log(
                 DiagnosticCategory.DB,
-                "Backup restored OK: months=${summary.monthsCount} items=${summary.subItemsCount}",
+                "Backup restored OK: months=${summary.monthsCount} cats=${summary.categoriesCount} items=${summary.subItemsCount}",
                 System.currentTimeMillis() - startMs
             )
             summary
@@ -385,18 +403,105 @@ object LocalBackupManager {
         }
     }
 
-    private fun JSONObject.optNullableString(key: String): String? {
-        if (!has(key) || isNull(key)) return null
-        return optString(key).trim().takeIf { it.isNotBlank() && it != "null" }
+    private fun parseIncomeEntry(obj: JSONObject, fallbackMonthId: Long): IncomeEntryEntity? {
+        val name = obj.optString("name").trim()
+        val amount = obj.optDouble("amount", Double.NaN)
+        if (name.isBlank() || amount.isNaN() || amount < 0.0) return null
+        return IncomeEntryEntity(
+            id = obj.optLong("id", 0L),
+            monthId = obj.optFirstLong("monthId", "month_id") ?: fallbackMonthId,
+            name = name,
+            type = obj.optString("type").ifBlank { "دخل متنوع" },
+            amount = amount,
+            isReceived = obj.optBooleanAny(true, "isReceived", "is_received"),
+            receivedDate = obj.optNullableLongAny("receivedDate", "received_date"),
+            createdAt = obj.optFirstLong("createdAt", "created_at") ?: System.currentTimeMillis()
+        )
     }
 
-    private fun JSONObject.optNullableDouble(key: String): Double? {
-        if (!has(key) || isNull(key)) return null
-        return optDouble(key).takeIf { !it.isNaN() }
+    private fun parseSubItem(obj: JSONObject, fallbackCategoryId: Long, fallbackSort: Int): SubItemEntity? {
+        val name = obj.optString("name").trim()
+        val amount = obj.optDouble("amount", Double.NaN)
+        if (name.isBlank() || amount.isNaN() || amount < 0.0) return null
+        val recStr = obj.optNullableStringAny("recurrence")
+        val isRecurring = obj.optBooleanAny(
+            recStr.equals("MONTHLY", ignoreCase = true),
+            "isRecurring",
+            "is_recurring"
+        )
+        return SubItemEntity(
+            id = obj.optLong("id", 0L),
+            categoryId = obj.optFirstLong("categoryId", "category_id") ?: fallbackCategoryId,
+            name = name,
+            amount = amount,
+            maxSlider = obj.optFirstDouble("maxSlider", "max_slider") ?: amount.coerceAtLeast(1000.0),
+            sortOrder = obj.optFirstInt("sortOrder", "sort_order") ?: fallbackSort,
+            paidAmount = (obj.optFirstDouble("paidAmount", "paid_amount") ?: 0.0).coerceAtLeast(0.0),
+            isMarkedPaid = obj.optBooleanAny(false, "isMarkedPaid", "is_marked_paid"),
+            paidDate = obj.optNullableLongAny("paidDate", "paid_date"),
+            dueDate = obj.optNullableLongAny("dueDate", "due_date"),
+            isRecurring = isRecurring,
+            isInstallment = obj.optBooleanAny(false, "isInstallment", "is_installment"),
+            installmentTotalMonths = obj.optNullableIntAny("installmentTotalMonths", "installment_total_months"),
+            installmentRemainingMonths = obj.optNullableIntAny("installmentRemainingMonths", "installment_remaining_months"),
+            installmentEndMonth = obj.optNullableStringAny("installmentEndMonth", "installment_end_month"),
+            dueDayOfMonth = obj.optNullableIntAny("dueDayOfMonth", "due_day_of_month"),
+            seriesId = obj.optNullableStringAny("seriesId", "series_id")
+        )
     }
 
-    private fun JSONObject.optNullableInt(key: String): Int? {
-        if (!has(key) || isNull(key)) return null
-        return optInt(key)
+    private fun JSONObject.optFirstArray(vararg keys: String): JSONArray {
+        for (k in keys) {
+            val arr = optJSONArray(k)
+            if (arr != null) return arr
+        }
+        return JSONArray()
+    }
+
+    private fun JSONObject.optNullableStringAny(vararg keys: String): String? {
+        for (k in keys) {
+            if (has(k) && !isNull(k)) {
+                val value = optString(k).trim()
+                if (value.isNotBlank() && value != "null") return value
+            }
+        }
+        return null
+    }
+
+    private fun JSONObject.optFirstDouble(vararg keys: String): Double? {
+        for (k in keys) {
+            if (has(k) && !isNull(k)) {
+                val value = optDouble(k, Double.NaN)
+                if (!value.isNaN()) return value
+            }
+        }
+        return null
+    }
+
+    private fun JSONObject.optNullableDoubleAny(vararg keys: String): Double? = optFirstDouble(*keys)
+
+    private fun JSONObject.optFirstInt(vararg keys: String): Int? {
+        for (k in keys) {
+            if (has(k) && !isNull(k)) return optInt(k)
+        }
+        return null
+    }
+
+    private fun JSONObject.optNullableIntAny(vararg keys: String): Int? = optFirstInt(*keys)
+
+    private fun JSONObject.optFirstLong(vararg keys: String): Long? {
+        for (k in keys) {
+            if (has(k) && !isNull(k)) return optLong(k)
+        }
+        return null
+    }
+
+    private fun JSONObject.optNullableLongAny(vararg keys: String): Long? = optFirstLong(*keys)
+
+    private fun JSONObject.optBooleanAny(default: Boolean, vararg keys: String): Boolean {
+        for (k in keys) {
+            if (has(k) && !isNull(k)) return optBoolean(k, default)
+        }
+        return default
     }
 }

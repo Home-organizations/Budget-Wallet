@@ -30,10 +30,13 @@ import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +64,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,6 +75,7 @@ import com.example.data.local.AsserWalletDatabase
 import com.example.data.local.LocalBackupManager
 import com.example.data.local.MonthEntity
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.SecureKeyStore
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
 import com.example.ui.dashboard.CreateMonthDialog
@@ -90,6 +96,9 @@ fun SettingsScreen(
     userAvatarUrl: String?,
     isDarkTheme: Boolean,
     isFirebaseReady: Boolean = true,
+    hasPersonalApiKey: Boolean = false,
+    secureKeyStore: SecureKeyStore? = null,
+    onGeminiKeyChanged: (Boolean) -> Unit = {},
     isSignedInWithGoogle: Boolean = false,
     preferences: PreferencesRepository? = null,
     crashCount: Int = 0,
@@ -108,10 +117,21 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val keyStore = remember(secureKeyStore, context) { secureKeyStore ?: SecureKeyStore(context.applicationContext) }
     val diag by DiagnosticLogger.snapshot.collectAsStateWithLifecycle()
     val updateState by AppUpdateManager.state.collectAsStateWithLifecycle()
     var showCreateMonthDialog by remember { mutableStateOf(false) }
     var showEditProfileDialog by remember { mutableStateOf(false) }
+    var geminiKeyInput by remember { mutableStateOf("") }
+    var showGeminiKeyText by remember { mutableStateOf(false) }
+    var geminiKeyStatus by remember { mutableStateOf<String?>(null) }
+    var storedKeySuffix by remember(hasPersonalApiKey, keyStore) {
+        mutableStateOf(
+            keyStore.getGeminiApiKey().takeIf { it.isNotBlank() }?.let { raw ->
+                if (raw.length >= 4) raw.takeLast(4) else "****"
+            }
+        )
+    }
     var backupStatus by remember { mutableStateOf<String?>(null) }
     var isBackupBusy by remember { mutableStateOf(false) }
     var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
@@ -255,7 +275,7 @@ fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "التخزين: محلي 100% على الجهاز (Room v3)",
+                                text = "التخزين: محلي 100% على الجهاز (Room v5)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
@@ -334,6 +354,212 @@ fun SettingsScreen(
                                     modifier = Modifier.padding(12.dp)
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Personal Encrypted Gemini API Key Card
+        item(key = "gemini_api_key_card") {
+            val isKeySaved = hasPersonalApiKey || !storedKeySuffix.isNullOrBlank()
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (isKeySaved) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    else AsserTheme.colors.cardBorder
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Key,
+                            contentDescription = null,
+                            tint = if (isKeySaved) MaterialTheme.colorScheme.primary else AsserTheme.colors.gold
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "مفتاح Gemini API الشخصي (محلي مشفّر)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isKeySaved) {
+                                    "محفوظ مشفّراً على هذا الجهاز فقط (${"••••${storedKeySuffix ?: "****"}"})"
+                                } else {
+                                    "اختياري: أدخل مفتاحك الخاص لتعمل المحادثة على حصتك الشخصية فقط"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isKeySaved) {
+                                AsserTheme.colors.surplusBackground
+                            } else {
+                                AsserTheme.colors.gold.copy(alpha = 0.16f)
+                            },
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (isKeySaved) AsserTheme.colors.surplus.copy(alpha = 0.5f)
+                                else AsserTheme.colors.gold.copy(alpha = 0.5f)
+                            )
+                        ) {
+                            Text(
+                                text = if (isKeySaved) "مُضاف" else "اختياري",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isKeySaved) AsserTheme.colors.surplus else AsserTheme.colors.gold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Visible,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = AsserTheme.colors.inputBackground
+                    ) {
+                        Text(
+                            text = "خصوصية المفتاح: يُحفظ محلياً بتشفير Android Keystore AES-256-GCM، ولا يُدمج في ملف APK، ولا يُشارك مع أي مستخدم آخر، ومستثنى من النسخ الاحتياطي. عند تركه فارغاً يُستخدم Firebase AI Logic المرتبط بملف google-services.json إن كان مفعّلاً.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = geminiKeyInput,
+                        onValueChange = {
+                            geminiKeyInput = it
+                            geminiKeyStatus = null
+                        },
+                        label = { Text(if (isKeySaved) "تحديث المفتاح الشخصي" else "أدخل مفتاح Gemini API") },
+                        placeholder = { Text("الصق مفتاحك الشخصي هنا") },
+                        singleLine = true,
+                        visualTransformation = if (showGeminiKeyText) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showGeminiKeyText = !showGeminiKeyText },
+                                modifier = Modifier.testTag("toggle_gemini_key_visibility_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (showGeminiKeyText) {
+                                        Icons.Outlined.VisibilityOff
+                                    } else {
+                                        Icons.Outlined.Visibility
+                                    },
+                                    contentDescription = if (showGeminiKeyText) "إخفاء المفتاح" else "إظهار المفتاح"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_api_key_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val trimmed = geminiKeyInput.trim()
+                                if (trimmed.isEmpty()) {
+                                    geminiKeyStatus = "الرجاء لصق مفتاح Gemini API صحيح قبل الحفظ."
+                                } else {
+                                    keyStore.saveGeminiApiKey(trimmed)
+                                    storedKeySuffix = if (trimmed.length >= 4) trimmed.takeLast(4) else "****"
+                                    geminiKeyInput = ""
+                                    showGeminiKeyText = false
+                                    onGeminiKeyChanged(true)
+                                    DiagnosticLogger.log(
+                                        DiagnosticCategory.OPTION,
+                                        "Personal Gemini API key saved locally (length=${trimmed.length})"
+                                    )
+                                    geminiKeyStatus = "تم حفظ المفتاح الشخصي محلياً بتشفير AES-256-GCM بنجاح."
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_gemini_key_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Key,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("حفظ المفتاح")
+                        }
+
+                        if (isKeySaved) {
+                            OutlinedButton(
+                                onClick = {
+                                    keyStore.clearGeminiApiKey()
+                                    storedKeySuffix = null
+                                    geminiKeyInput = ""
+                                    showGeminiKeyText = false
+                                    onGeminiKeyChanged(false)
+                                    DiagnosticLogger.log(
+                                        DiagnosticCategory.OPTION,
+                                        "Personal Gemini API key removed from local store"
+                                    )
+                                    geminiKeyStatus = "تم حذف المفتاح الشخصي من الجهاز."
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("clear_gemini_key_button"),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = AsserTheme.colors.deficit
+                                ),
+                                border = BorderStroke(1.dp, AsserTheme.colors.deficit.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("حذف المفتاح")
+                            }
+                        }
+                    }
+
+                    geminiKeyStatus?.let { status ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = status,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
                         }
                     }
                 }

@@ -12,6 +12,9 @@ data class MonthEntity(
     val monthlyIncome: Double,
     val extraIncentives: Double? = null,
     val yearMonth: String? = null, // e.g. "2026-12", "2027-01"
+    val isClosed: Boolean = false,
+    val salaryReceived: Boolean = true,
+    val salaryReceivedDate: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -34,6 +37,7 @@ data class IncomeEntryEntity(
     val type: String,
     val amount: Double,
     val isReceived: Boolean = true,
+    val receivedDate: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -79,6 +83,8 @@ data class SubItemEntity(
     val sortOrder: Int = 0,
     val paidAmount: Double = 0.0,
     val isMarkedPaid: Boolean = false,
+    val paidDate: Long? = null,
+    val dueDate: Long? = null,
     val isRecurring: Boolean = false,
     val isInstallment: Boolean = false,
     val installmentTotalMonths: Int? = null,

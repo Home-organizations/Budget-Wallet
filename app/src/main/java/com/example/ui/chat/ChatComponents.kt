@@ -88,6 +88,7 @@ fun BudgetChatPanel(
     sendState: ChatSendState,
     onSendMessage: (String) -> Unit,
     isFirebaseReady: Boolean = true,
+    hasPersonalApiKey: Boolean = false,
     fallbackNotice: String? = null,
     onDismissFallbackNotice: () -> Unit = {},
     pendingPreviews: List<ParsedStatementPreview> = emptyList(),
@@ -174,7 +175,7 @@ fun BudgetChatPanel(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (!isFirebaseReady) {
+            if (!isFirebaseReady && !hasPersonalApiKey) {
                 item(key = "chat_firebase_notice") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -187,13 +188,13 @@ fun BudgetChatPanel(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Gemini AI و Google Sign-In غير مفعّلين في نسخة GitHub الحالية",
+                                text = "أضف مفتاح Gemini API الشخصي لتشغيل المساعد",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = AsserTheme.colors.gold
                             )
                             Text(
-                                text = "لتفعيل الشات الذكي وقراءة كشوف البنوك وتثبيت التحديثات فوق بعضها بدون حذف: أضف السرّين GOOGLE_SERVICES_JSON_BASE64 و DEBUG_KEYSTORE_BASE64 في GitHub Secrets وأعد البناء.",
+                                text = "لضمان خصوصيتك وعدم استهلاك وحدات أي شخص آخر: افتح (الإعدادات ← مفتاح Gemini الشخصي) وأدخل مفتاحك ليُحفظ مشفّراً على جهازك فقط.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )

@@ -173,7 +173,7 @@ object CrashReportManager {
         sb.appendLine("Signing SHA-256: ${identity.sha256Fingerprint}")
         val fbReady = runCatching { com.example.auth.isFirebaseReady(context) }.getOrDefault(false)
         val googleReady = runCatching { com.example.auth.isGoogleSignInConfigured(context) }.getOrDefault(false)
-        sb.appendLine("Mode: Hybrid (Room v3 Local + FirebaseReady=$fbReady + GoogleSignIn=$googleReady)")
+        sb.appendLine("Mode: Hybrid (Room v5 Local + FirebaseReady=$fbReady + GoogleSignIn=$googleReady)")
         sb.appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
         sb.appendLine("Memory: ${diag.usedHeapMb}/${diag.maxHeapMb} MB | Clicks=${diag.totalClicks} | DB ops=${diag.totalDbOps} (avg ${diag.avgDbLatencyMs}ms) | AI calls=${diag.totalAiCalls} (last ${diag.lastAiLatencyMs ?: "-"}ms) | Jank=${diag.jankFrameCount}")
         if (userNote.isNotBlank()) {

@@ -1,5 +1,6 @@
 package com.example.data.ai
 
+import android.util.Base64
 import android.util.Log
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.isValidYearMonth
@@ -20,11 +21,16 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 
 private const val TAG = "BudgetAiService"
 const val DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
@@ -129,7 +135,9 @@ private val STATEMENT_SYSTEM_INSTRUCTION = """
 5. اكتب summaryAr مختصراً ومباشراً باللغة العربية يوضح ما تم استخراجه.
 """.trimIndent()
 
-class BudgetAiService {
+class BudgetAiService(
+    private val personalApiKeyProvider: () -> String = { "" }
+) {
 
     private val chatResponseSchema = Schema.obj(
         properties = mapOf(
@@ -246,15 +254,94 @@ class BudgetAiService {
         buildModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, statementResponseSchema, STATEMENT_SYSTEM_INSTRUCTION)
     }
 
+    private fun resolvePersonalApiKey(): String = personalApiKeyProvider().trim()
+
     private fun ensureFirebaseReady() {
         try {
             FirebaseApp.getInstance()
         } catch (_: IllegalStateException) {
             throw IllegalStateException(
-                "مساعد Gemini غير مفعّل في هذه النسخة لأن ملف google-services.json غير مضاف. أضف سر GOOGLE_SERVICES_JSON_BASE64 في GitHub Secrets وأعد البناء لتشغيل المساعد."
+                "مساعد Gemini غير مفعّل حالياً. أضف مفتاح Gemini API الشخصي من (الإعدادات ← مفتاح Gemini الشخصي) ليعمل مباشرة على حسابك وحدك دون مشاركة وحداتك."
             )
         }
     }
+
+    private suspend fun callDirectGeminiRest(
+        apiKey: String,
+        modelName: String,
+        thinkingLevel: String,
+        systemInstruction: String,
+        parts: JSONArray,
+        timeoutMs: Long
+    ): String = withContext(Dispatchers.IO) {
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+        val conn = (url.openConnection() as HttpsURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = timeoutMs.toInt()
+            readTimeout = timeoutMs.toInt()
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            // Send user-supplied key strictly via HTTP header (never in URL query string).
+            setRequestProperty("x-goog-api-key", apiKey)
+        }
+        try {
+            val body = JSONObject().apply {
+                put(
+                    "systemInstruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
+                )
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("parts", parts)
+                        }
+                    )
+                )
+                put(
+                    "generationConfig",
+                    JSONObject().apply {
+                        put("responseMimeType", "application/json")
+                        put("maxOutputTokens", 4096)
+                        put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
+                    }
+                )
+            }
+            conn.outputStream.use { out ->
+                out.write(body.toString().toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val safeErr = DiagnosticLogger.redactSecrets(responseText.take(240))
+                if (code == 401 || code == 403) {
+                    throw IllegalStateException("مفتاح Gemini API الشخصي غير صالح أو مقيّد (HTTP $code). راجع المفتاح من الإعدادات.")
+                }
+                if (code == 429 || code == 503 || code == 504) {
+                    throw RestTransientException("HTTP $code: $safeErr")
+                }
+                throw IllegalStateException("تعذر الاتصال بـ Gemini (HTTP $code). $safeErr")
+            }
+            val root = JSONObject(responseText)
+            val candidates = root.optJSONArray("candidates")
+            val firstParts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+            val sb = StringBuilder()
+            if (firstParts != null) {
+                for (i in 0 until firstParts.length()) {
+                    val text = firstParts.optJSONObject(i)?.optString("text").orEmpty()
+                    if (text.isNotBlank()) sb.append(text)
+                }
+            }
+            sb.toString().trim()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private class RestTransientException(message: String) : Exception(message)
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
@@ -276,7 +363,11 @@ class BudgetAiService {
         compactBudgetJson: String,
         recentHistory: List<ChatMessageEntity>
     ): AiBudgetResult {
-        ensureFirebaseReady()
+        val personalKey = resolvePersonalApiKey()
+        val usingPersonalKey = personalKey.isNotBlank()
+        if (!usingPersonalKey) {
+            ensureFirebaseReady()
+        }
         val startMs = System.currentTimeMillis()
         var modelUsed = PRIMARY_MODEL
         var usedFallback = false
@@ -303,43 +394,66 @@ USER_MESSAGE:
 $userMessage
         """.trimIndent()
 
-        val requestContent = content { text(fullPrompt) }
-
-        val rawJson = try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                streamJson(primaryChatModel, requestContent)
+        val rawJson = if (usingPersonalKey) {
+            val parts = JSONArray().put(JSONObject().put("text", fullPrompt))
+            val chatPromptWithSchema = "$SYSTEM_INSTRUCTION_TEXT\n\nأرجع JSON فقط بالشكل: {\"reply\": \"...\", \"actions\": [{\"type\": \"...\", \"incomeEntryId\": null, \"itemName\": null, \"categoryName\": null, \"incomeType\": null, \"amount\": null, \"delta\": null, \"colorHex\": null, \"isReceived\": null, \"isRecurring\": null, \"isInstallment\": null, \"installmentTotalMonths\": null, \"dueDayOfMonth\": null, \"applyToFutureMonths\": false}]}"
+            try {
+                withTimeout(PRIMARY_TIMEOUT_MS) {
+                    callDirectGeminiRest(personalKey, PRIMARY_MODEL, "LOW", chatPromptWithSchema, parts, PRIMARY_TIMEOUT_MS)
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                modelUsed = FALLBACK_MODEL
+                usedFallback = true
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    callDirectGeminiRest(personalKey, FALLBACK_MODEL, "MINIMAL", chatPromptWithSchema, parts, FALLBACK_TIMEOUT_MS)
+                }
+            } catch (e: RestTransientException) {
+                modelUsed = FALLBACK_MODEL
+                usedFallback = true
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    callDirectGeminiRest(personalKey, FALLBACK_MODEL, "MINIMAL", chatPromptWithSchema, parts, FALLBACK_TIMEOUT_MS)
+                }
             }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; falling back to $FALLBACK_MODEL", e)
-            modelUsed = FALLBACK_MODEL
-            usedFallback = true
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                streamJson(fallbackChatModel, requestContent)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                DiagnosticLogger.log(
-                    DiagnosticCategory.ERROR,
-                    "AI call failed ($PRIMARY_MODEL): ${e.localizedMessage}",
-                    System.currentTimeMillis() - startMs
-                )
+        } else {
+            val requestContent = content { text(fullPrompt) }
+            try {
+                withTimeout(PRIMARY_TIMEOUT_MS) {
+                    streamJson(primaryChatModel, requestContent)
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Primary model timed out; falling back to $FALLBACK_MODEL", e)
+                modelUsed = FALLBACK_MODEL
+                usedFallback = true
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    streamJson(fallbackChatModel, requestContent)
+                }
+            } catch (e: CancellationException) {
                 throw e
-            }
-            Log.w(TAG, "Primary model transient error; falling back to $FALLBACK_MODEL", e)
-            modelUsed = FALLBACK_MODEL
-            usedFallback = true
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                streamJson(fallbackChatModel, requestContent)
+            } catch (e: Exception) {
+                if (!isTransientAiFailure(e)) {
+                    DiagnosticLogger.log(
+                        DiagnosticCategory.ERROR,
+                        "AI call failed ($PRIMARY_MODEL): ${e.localizedMessage}",
+                        System.currentTimeMillis() - startMs
+                    )
+                    throw e
+                }
+                Log.w(TAG, "Primary model transient error; falling back to $FALLBACK_MODEL", e)
+                modelUsed = FALLBACK_MODEL
+                usedFallback = true
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    streamJson(fallbackChatModel, requestContent)
+                }
             }
         }
 
         val latency = System.currentTimeMillis() - startMs
+        val routeLabel = if (usingPersonalKey) "personal-key" else "firebase-ai"
         DiagnosticLogger.log(
             DiagnosticCategory.AI,
-            "Gemini reply via $modelUsed fallback=$usedFallback (${rawJson.length} chars)",
+            "Gemini reply via $modelUsed ($routeLabel) fallback=$usedFallback (${rawJson.length} chars)",
             latency
         )
 
@@ -371,7 +485,11 @@ $userMessage
         fileName: String,
         activeMonthYearMonth: String?
     ): ParsedStatementPreview {
-        ensureFirebaseReady()
+        val personalKey = resolvePersonalApiKey()
+        val usingPersonalKey = personalKey.isNotBlank()
+        if (!usingPersonalKey) {
+            ensureFirebaseReady()
+        }
         val startMs = System.currentTimeMillis()
         val compressed = AttachmentCompressor.prepare(rawBytes, mimeType)
 
@@ -380,45 +498,78 @@ $userMessage
             ?.let { nextYearMonth(it) }
             ?: "2027-01"
 
-        val multimodalContent = content {
-            inlineData(compressed.bytes, compressed.mimeType)
-            text(
-                "حلل هذا الكشف/الرسالة البنكية للبنك الأهلي المصري (NBE). " +
-                    "تاريخ الإقفال الشهري هو يوم 20. الدورة المستهدفة للتطبيق هي: $targetYm. " +
-                    "استخرج أقساط RLOP (إن وجدت) والمعاملات بعد يوم 20 وإجمالي المستحق للدورة القادمة."
-            )
-        }
+        val promptText = "حلل هذا الكشف/الرسالة البنكية للبنك الأهلي المصري (NBE). " +
+            "تاريخ الإقفال الشهري هو يوم 20. الدورة المستهدفة للتطبيق هي: $targetYm. " +
+            "استخرج أقساط RLOP (إن وجدت) والمعاملات بعد يوم 20 وإجمالي المستحق للدورة القادمة."
 
         var modelUsed = PRIMARY_MODEL
         var usedFallback = false
 
-        val rawJson = try {
-            withTimeout(STATEMENT_PRIMARY_TIMEOUT_MS) {
-                streamJson(primaryStatementModel, multimodalContent)
-            }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Statement vision primary timed out; falling back to $FALLBACK_MODEL", e)
-            modelUsed = FALLBACK_MODEL
-            usedFallback = true
-            withTimeout(STATEMENT_FALLBACK_TIMEOUT_MS) {
-                streamJson(fallbackStatementModel, multimodalContent)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                DiagnosticLogger.log(
-                    DiagnosticCategory.ERROR,
-                    "Statement vision failed: ${e.localizedMessage}",
-                    System.currentTimeMillis() - startMs
+        val rawJson = if (usingPersonalKey) {
+            val parts = JSONArray().apply {
+                put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject().apply {
+                            put("mime_type", compressed.mimeType)
+                            put("data", Base64.encodeToString(compressed.bytes, Base64.NO_WRAP))
+                        }
+                    )
                 )
-                throw e
+                put(JSONObject().put("text", promptText))
             }
-            modelUsed = FALLBACK_MODEL
-            usedFallback = true
-            withTimeout(STATEMENT_FALLBACK_TIMEOUT_MS) {
-                streamJson(fallbackStatementModel, multimodalContent)
+            val stmtPromptWithSchema = "$STATEMENT_SYSTEM_INSTRUCTION\n\nأرجع JSON فقط بالشكل: {\"statementDueDate\": null, \"totalDueAmount\": null, \"postCutoffTotal\": null, \"rlopInstallments\": [{\"merchant\": \"...\", \"currentInstallment\": null, \"totalInstallments\": null, \"remainingMonths\": null, \"amount\": 0.0}], \"summaryAr\": \"...\"}"
+            try {
+                withTimeout(STATEMENT_PRIMARY_TIMEOUT_MS) {
+                    callDirectGeminiRest(personalKey, PRIMARY_MODEL, "LOW", stmtPromptWithSchema, parts, STATEMENT_PRIMARY_TIMEOUT_MS)
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                modelUsed = FALLBACK_MODEL
+                usedFallback = true
+                withTimeout(STATEMENT_FALLBACK_TIMEOUT_MS) {
+                    callDirectGeminiRest(personalKey, FALLBACK_MODEL, "MINIMAL", stmtPromptWithSchema, parts, STATEMENT_FALLBACK_TIMEOUT_MS)
+                }
+            } catch (e: RestTransientException) {
+                modelUsed = FALLBACK_MODEL
+                usedFallback = true
+                withTimeout(STATEMENT_FALLBACK_TIMEOUT_MS) {
+                    callDirectGeminiRest(personalKey, FALLBACK_MODEL, "MINIMAL", stmtPromptWithSchema, parts, STATEMENT_FALLBACK_TIMEOUT_MS)
+                }
+            }
+        } else {
+            val multimodalContent = content {
+                inlineData(compressed.bytes, compressed.mimeType)
+                text(promptText)
+            }
+            try {
+                withTimeout(STATEMENT_PRIMARY_TIMEOUT_MS) {
+                    streamJson(primaryStatementModel, multimodalContent)
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Statement vision primary timed out; falling back to $FALLBACK_MODEL", e)
+                modelUsed = FALLBACK_MODEL
+                usedFallback = true
+                withTimeout(STATEMENT_FALLBACK_TIMEOUT_MS) {
+                    streamJson(fallbackStatementModel, multimodalContent)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isTransientAiFailure(e)) {
+                    DiagnosticLogger.log(
+                        DiagnosticCategory.ERROR,
+                        "Statement vision failed: ${e.localizedMessage}",
+                        System.currentTimeMillis() - startMs
+                    )
+                    throw e
+                }
+                modelUsed = FALLBACK_MODEL
+                usedFallback = true
+                withTimeout(STATEMENT_FALLBACK_TIMEOUT_MS) {
+                    streamJson(fallbackStatementModel, multimodalContent)
+                }
             }
         }
 

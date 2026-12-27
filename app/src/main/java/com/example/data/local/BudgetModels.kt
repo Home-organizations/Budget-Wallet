@@ -20,13 +20,6 @@ fun SubItemEntity.recurrence(): ItemRecurrence = when {
     else -> ItemRecurrence.ONE_TIME
 }
 
-val SubItemEntity.paidDate: Long? get() = null
-val SubItemEntity.dueDate: Long? get() = null
-val MonthEntity.isClosed: Boolean get() = false
-val MonthEntity.salaryReceived: Boolean get() = true
-val MonthEntity.salaryReceivedDate: Long? get() = null
-val IncomeEntryEntity.receivedDate: Long? get() = null
-
 val PRESET_INCOME_TYPES = listOf(
     "حافز عمل",
     "مكافأة / بونص",
