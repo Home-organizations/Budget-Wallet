@@ -62,11 +62,15 @@ suspend fun signInWithGoogleCredentialManager(
         "GoogleSignIn started pkg=${identity.packageName} v${identity.versionName}(${identity.versionCode}) sha1=$sha1"
     )
 
-    if (!isFirebaseReady(context)) {
-        DiagnosticLogger.log(DiagnosticCategory.AUTH, "Aborted: FirebaseApp not initialized")
+    val fbDiag = diagnoseFirebaseState(context)
+    if (!fbDiag.firebaseReady) {
+        DiagnosticLogger.log(
+            DiagnosticCategory.AUTH,
+            "Aborted: FirebaseApp not initialized (hasGoogleAppId=${fbDiag.hasGoogleAppId}, hasDefaultWebClientId=${fbDiag.hasWebClientId}, firebaseAppsCount=${fbDiag.firebaseAppsCount}, reason=${fbDiag.reason})"
+        )
         return GoogleSignInOutcome.Error(
             title = "Firebase غير مفعّل في هذه النسخة",
-            message = "ملف google-services.json غير مهيأ داخل التطبيق. يمكنك المتابعة الآن عبر «الدخول كضيف (الوضع المحلي)» دون فقدان أي بيانات.",
+            message = "ملف google-services.json غير مهيأ داخل التطبيق. السبب: ${fbDiag.reason}. يمكنك المتابعة الآن عبر «الدخول كضيف (الوضع المحلي)» دون فقدان أي بيانات.",
             code = "FIREBASE_NOT_READY",
             sha1Hint = sha1
         )

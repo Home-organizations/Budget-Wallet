@@ -6,6 +6,7 @@ import com.example.auth.diagnoseFirebaseState
 import com.example.diagnostics.CrashReportManager
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
+import com.google.firebase.FirebaseApp
 
 class AsserWalletApplication : Application() {
     override fun onCreate() {
@@ -13,14 +14,28 @@ class AsserWalletApplication : Application() {
         DiagnosticLogger.init(this)
         CrashReportManager.install(this)
 
+        if (runCatching { FirebaseApp.getApps(this).isEmpty() }.getOrDefault(true)) {
+            runCatching { FirebaseApp.initializeApp(this) }
+                .onFailure { err ->
+                    DiagnosticLogger.log(
+                        DiagnosticCategory.AUTH,
+                        "Explicit FirebaseApp.initializeApp failed: ${err.javaClass.simpleName}: ${err.message}"
+                    )
+                }
+        }
+
         val fbDiag = diagnoseFirebaseState(this)
         if (fbDiag.firebaseReady) {
             AppCheckHelper.installIfReady(this)
         }
 
-        DiagnosticLogger.log(
-            DiagnosticCategory.AUTH,
-            "Startup auth state: firebaseReady=${fbDiag.firebaseReady} googleSignInConfigured=${fbDiag.googleSignInReady} appId=${fbDiag.hasGoogleAppId} webClientId=${fbDiag.hasWebClientId} reason=${fbDiag.reason}"
+        DiagnosticLogger.logFirebaseStartupCheck(
+            hasGoogleAppId = fbDiag.hasGoogleAppId,
+            hasDefaultWebClientId = fbDiag.hasWebClientId,
+            firebaseAppsCount = fbDiag.firebaseAppsCount,
+            firebaseReady = fbDiag.firebaseReady,
+            googleSignInConfigured = fbDiag.googleSignInReady,
+            reason = fbDiag.reason
         )
         DiagnosticLogger.log(
             DiagnosticCategory.NAV,

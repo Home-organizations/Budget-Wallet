@@ -8,6 +8,7 @@ import com.google.firebase.FirebaseApp
 data class FirebaseDiagState(
     val hasGoogleAppId: Boolean,
     val hasWebClientId: Boolean,
+    val firebaseAppsCount: Int,
     val firebaseReady: Boolean,
     val googleSignInReady: Boolean,
     val reason: String
@@ -50,13 +51,17 @@ fun diagnoseFirebaseState(context: Context): FirebaseDiagState {
     val hasAppId = resolveGoogleAppId(appCtx) != null
     val hasWebClientId = resolveDefaultWebClientId(appCtx) != null
     var initError: String? = null
-    val ready = try {
-        FirebaseApp.getApps(appCtx).isNotEmpty() ||
-            FirebaseApp.initializeApp(appCtx) != null
+    val appsCount = try {
+        val existing = FirebaseApp.getApps(appCtx)
+        if (existing.isEmpty()) {
+            FirebaseApp.initializeApp(appCtx)
+        }
+        FirebaseApp.getApps(appCtx).size
     } catch (e: Throwable) {
         initError = "${e.javaClass.simpleName}: ${e.message}"
-        false
+        runCatching { FirebaseApp.getApps(appCtx).size }.getOrDefault(0)
     }
+    val ready = appsCount > 0
     val reason = when {
         ready && hasWebClientId -> "OK (google_app_id & default_web_client_id present)"
         !hasAppId -> "missing google-services.json resources (google_app_id not generated)"
@@ -68,6 +73,7 @@ fun diagnoseFirebaseState(context: Context): FirebaseDiagState {
     return FirebaseDiagState(
         hasGoogleAppId = hasAppId,
         hasWebClientId = hasWebClientId,
+        firebaseAppsCount = appsCount,
         firebaseReady = ready,
         googleSignInReady = ready && hasWebClientId,
         reason = reason

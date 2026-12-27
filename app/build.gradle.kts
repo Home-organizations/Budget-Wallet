@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.asserwallet.mvrkqx"
     minSdk = 24
     targetSdk = 37
-    versionCode = 13
-    versionName = "2.1"
+    versionCode = 14
+    versionName = "2.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -78,7 +78,7 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
 
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.ERROR }
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.

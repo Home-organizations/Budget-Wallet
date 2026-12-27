@@ -173,6 +173,22 @@ object DiagnosticLogger {
         log(DiagnosticCategory.FRAME, "Slow frame detected", frameMs)
     }
 
+    fun logFirebaseStartupCheck(
+        hasGoogleAppId: Boolean,
+        hasDefaultWebClientId: Boolean,
+        firebaseAppsCount: Int,
+        firebaseReady: Boolean,
+        googleSignInConfigured: Boolean,
+        reason: String
+    ) {
+        log(
+            DiagnosticCategory.AUTH,
+            "Startup Firebase check: firebaseReady=$firebaseReady googleSignInConfigured=$googleSignInConfigured " +
+                "hasGoogleAppId=$hasGoogleAppId hasDefaultWebClientId=$hasDefaultWebClientId " +
+                "firebaseAppsCount=$firebaseAppsCount reason=$reason"
+        )
+    }
+
     fun refreshMemory() {
         val (usedMb, maxMb) = readMemoryMb()
         _snapshot.update { it.copy(usedHeapMb = usedMb, maxHeapMb = maxMb) }

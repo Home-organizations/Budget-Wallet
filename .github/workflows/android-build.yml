@@ -126,6 +126,74 @@ jobs:
           echo "tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "Detected versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, tag=v${VERSION_NAME}"
 
+      - name: Verify app/google-services.json (Firebase & Google Sign-In)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          GS_PATH="app/google-services.json"
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > "$GS_PATH"
+            echo "Restored ${GS_PATH} from GOOGLE_SERVICES_JSON_BASE64 secret."
+          fi
+
+          if [ ! -s "$GS_PATH" ]; then
+            echo "::error::Missing or empty ${GS_PATH}! Commit app/google-services.json (if private repo) or add GOOGLE_SERVICES_JSON_BASE64 secret in GitHub Secrets so Google Sign-In resources (google_app_id, default_web_client_id) are generated."
+            exit 1
+          fi
+
+          python3 - <<'PY'
+          import json, os, sys
+
+          path = "app/google-services.json"
+          target_pkg = "com.aistudio.asserwallet.mvrkqx"
+          expected_sha1 = "76a1775913d9d182796bc17273a38602b0d1c4aa"
+
+          try:
+              data = json.load(open(path, encoding="utf-8"))
+          except Exception as exc:
+              print(f"::error::Invalid JSON in {path}: {exc}")
+              sys.exit(1)
+
+          matching = [
+              c for c in data.get("client", [])
+              if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == target_pkg
+          ]
+          if not matching:
+              print(f"::error::{path} does not contain package_name={target_pkg}")
+              sys.exit(1)
+
+          client = matching[0]
+          has_app_id = bool(client.get("client_info", {}).get("mobilesdk_app_id"))
+          oauth_clients = client.get("oauth_client", [])
+          other_clients = client.get("services", {}).get("appinvite_service", {}).get("other_platform_oauth_client", [])
+          has_web_client = any(o.get("client_type") == 3 and o.get("client_id") for o in (oauth_clients + other_clients))
+          sha1s = [
+              (o.get("android_info", {}).get("certificate_hash") or "").replace(":", "").lower()
+              for o in oauth_clients if o.get("client_type") == 1
+          ]
+          has_expected_sha1 = expected_sha1 in sha1s
+
+          print(f"Firebase package={target_pkg} project_id={data.get('project_info', {}).get('project_id')}")
+          print(f"has_mobilesdk_app_id={has_app_id} has_web_oauth_client_type_3={has_web_client} has_expected_sha1={has_expected_sha1}")
+          print(f"Registered SHA-1 count={len(sha1s)}")
+
+          if not has_app_id:
+              print(f"::error::{path} is missing mobilesdk_app_id for {target_pkg}")
+              sys.exit(1)
+          if not has_web_client:
+              print(f"::error::{path} is missing Web OAuth client (client_type: 3) needed for default_web_client_id")
+              sys.exit(1)
+          if not has_expected_sha1:
+              print(f"::warning::Expected SHA-1 {expected_sha1} not found in oauth_client for {target_pkg}; Google Sign-In may return DEVELOPER_ERROR (10).")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as sf:
+                  sf.write(f"| Firebase Config (`{path}`) | READY (`{target_pkg}`) |\n")
+                  sf.write(f"| Web OAuth Client (`client_type: 3`) | {'present' if has_web_client else 'MISSING'} |\n")
+                  sf.write(f"| Expected Signing SHA-1 in JSON | {'present' if has_expected_sha1 else 'MISSING'} |\n")
+          PY
+
       - name: Build Debug APK
         run: |
           set -o pipefail
