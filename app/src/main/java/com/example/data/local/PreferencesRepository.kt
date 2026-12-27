@@ -61,7 +61,7 @@ class PreferencesRepository(private val context: Context) {
     val geminiModel: Flow<String> = context.asserPrefsDataStore.data.map { prefs ->
         val raw = prefs[Keys.GEMINI_MODEL].orEmpty().trim().removePrefix("models/")
         when {
-            raw.isBlank() || raw == "gemini-4-hydrogen" || raw == "gemini-3.5-flash-lite" -> DEFAULT_GEMINI_MODEL
+            raw.isBlank() || raw == "gemini-4-hydrogen" || raw == "gemini-2.5-flash" -> DEFAULT_GEMINI_MODEL
             else -> raw
         }
     }

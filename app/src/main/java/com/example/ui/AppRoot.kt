@@ -49,6 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.AsserWalletApplication
 import com.example.auth.isFirebaseReady
 import com.example.auth.signOutFromGoogle
 import com.example.data.ai.BudgetAiService
@@ -134,7 +135,7 @@ fun AsserWalletAppRoot() {
                 preferences = preferences,
                 onAuthSuccess = {
                     forceShowAuthScreen = false
-                    scope.launch { preferences.setGuestMode(false) }
+                    AsserWalletApplication.applicationScope.launch { preferences.setGuestMode(false) }
                     currentUser = try {
                         Firebase.auth.currentUser
                     } catch (_: Throwable) {
@@ -143,7 +144,7 @@ fun AsserWalletAppRoot() {
                 },
                 onContinueAsGuest = {
                     forceShowAuthScreen = false
-                    scope.launch { preferences.setGuestMode(true) }
+                    AsserWalletApplication.applicationScope.launch { preferences.setGuestMode(true) }
                 }
             )
         } else {
@@ -199,7 +200,7 @@ fun AsserWalletAppRoot() {
                     onSwitchToGoogleSignIn = {
                         DiagnosticLogger.log(DiagnosticCategory.AUTH, "Opening AuthScreen from Settings (firebaseReady=$firebaseReady)")
                         forceShowAuthScreen = true
-                        scope.launch {
+                        AsserWalletApplication.applicationScope.launch {
                             preferences.setGuestMode(false)
                         }
                     },
@@ -411,8 +412,8 @@ private fun MainAuthenticatedShell(
                 onRestoreDefaultDecember = viewModel::createDefaultDecemberTemplate,
                 onSwitchToGoogleSignIn = onSwitchToGoogleSignIn,
                 onSignOut = {
-                    signOutFromGoogle(context, credentialManager, scope) {
-                        scope.launch { preferences.setGuestMode(false) }
+                    signOutFromGoogle(context, credentialManager, AsserWalletApplication.applicationScope) {
+                        AsserWalletApplication.applicationScope.launch { preferences.setGuestMode(false) }
                     }
                 },
                 modifier = Modifier

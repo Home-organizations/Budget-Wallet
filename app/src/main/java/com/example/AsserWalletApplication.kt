@@ -7,8 +7,15 @@ import com.example.diagnostics.CrashReportManager
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
 import com.google.firebase.FirebaseApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class AsserWalletApplication : Application() {
+    companion object {
+        val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+
     override fun onCreate() {
         super.onCreate()
         DiagnosticLogger.init(this)

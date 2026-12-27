@@ -491,10 +491,11 @@ fun SettingsScreen(
 
                     // Gemini Model Selector (chips + custom model input)
                     Text(
-                        text = "نموذج Gemini المستخدم (الافتراضي: $DEFAULT_GEMINI_MODEL):",
+                        text = "نموذج Gemini المستخدم: $selectedGeminiModel",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("active_gemini_model_label")
                     )
 
                     FlowRow(
@@ -513,6 +514,14 @@ fun SettingsScreen(
                                 },
                                 label = { Text(modelId, maxLines = 1) },
                                 modifier = Modifier.testTag("gemini_model_chip_$modelId")
+                            )
+                        }
+                        if (selectedGeminiModel.isNotBlank() && selectedGeminiModel !in SUPPORTED_GEMINI_MODELS) {
+                            FilterChip(
+                                selected = true,
+                                onClick = { customModelInput = selectedGeminiModel },
+                                label = { Text("$selectedGeminiModel (مخصص)", maxLines = 1) },
+                                modifier = Modifier.testTag("gemini_model_chip_custom")
                             )
                         }
                     }

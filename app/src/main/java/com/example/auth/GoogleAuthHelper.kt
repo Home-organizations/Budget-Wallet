@@ -17,12 +17,84 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.example.AsserWalletApplication
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+
+data class GoogleAuthUiState(
+    val isSigningIn: Boolean = false,
+    val authError: GoogleSignInOutcome.Error? = null,
+    val statusMessage: String? = null
+)
+
+/**
+ * Runs Google Sign-In + FirebaseAuth credential exchange in applicationScope so
+ * composition teardown (when FirebaseAuth.AuthStateListener exits AuthScreen)
+ * never throws ForgottenCoroutineScopeException or cancels the exchange mid-flight.
+ */
+object GoogleAuthController {
+    private val _state = MutableStateFlow(GoogleAuthUiState())
+    val state: StateFlow<GoogleAuthUiState> = _state.asStateFlow()
+
+    fun setStatusMessage(message: String?) {
+        _state.update { it.copy(statusMessage = message, authError = null) }
+    }
+
+    fun clearFeedback() {
+        _state.update { it.copy(authError = null, statusMessage = null) }
+    }
+
+    fun startGoogleSignIn(
+        context: Context,
+        credentialManager: CredentialManager,
+        onSuccess: () -> Unit
+    ) {
+        if (_state.value.isSigningIn) return
+        _state.value = GoogleAuthUiState(isSigningIn = true)
+        AsserWalletApplication.applicationScope.launch {
+            val outcome = try {
+                signInWithGoogleCredentialManager(context, credentialManager)
+            } catch (e: Throwable) {
+                DiagnosticLogger.log(
+                    DiagnosticCategory.AUTH,
+                    "AuthController unexpected error: ${e.javaClass.simpleName}: ${e.message}"
+                )
+                CrashReportManager.recordHandledError("GoogleSignIn", e)
+                GoogleSignInOutcome.Error(
+                    title = "تعذر إكمال تسجيل الدخول",
+                    message = "${e.javaClass.simpleName}: ${e.localizedMessage ?: "خطأ غير متوقع"}. يمكنك الدخول كضيف فوراً.",
+                    code = e.javaClass.simpleName
+                )
+            }
+            when (outcome) {
+                is GoogleSignInOutcome.Success -> {
+                    _state.value = GoogleAuthUiState(isSigningIn = false)
+                    onSuccess()
+                }
+                is GoogleSignInOutcome.Cancelled -> {
+                    _state.value = GoogleAuthUiState(
+                        isSigningIn = false,
+                        statusMessage = outcome.message
+                    )
+                }
+                is GoogleSignInOutcome.Error -> {
+                    _state.value = GoogleAuthUiState(
+                        isSigningIn = false,
+                        authError = outcome
+                    )
+                }
+            }
+        }
+    }
+}
 
 sealed class GoogleSignInOutcome {
     data class Success(val email: String?, val displayName: String?) : GoogleSignInOutcome()

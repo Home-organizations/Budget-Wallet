@@ -65,8 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auth.GoogleAuthController
 import com.example.auth.GoogleSignInOutcome
-import com.example.auth.signInWithGoogleCredentialManager
 import com.example.data.local.AsserWalletDatabase
 import com.example.data.local.LocalBackupManager
 import com.example.data.local.PreferencesRepository
@@ -88,10 +88,12 @@ fun AuthScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val crashes by CrashReportManager.crashes.collectAsStateWithLifecycle()
 
-    var isSigningIn by remember { mutableStateOf(false) }
+    val authUiState by GoogleAuthController.state.collectAsStateWithLifecycle()
+    val isSigningIn = authUiState.isSigningIn
+    val authError = authUiState.authError
     var isRestoringBackup by remember { mutableStateOf(false) }
-    var authError by remember { mutableStateOf<GoogleSignInOutcome.Error?>(null) }
-    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var localStatusMessage by remember { mutableStateOf<String?>(null) }
+    val statusMessage = localStatusMessage ?: authUiState.statusMessage
     var showFaultPanel by remember { mutableStateOf(false) }
 
     val restoreBackupLauncher = rememberLauncherForActivityResult(
@@ -99,16 +101,16 @@ fun AuthScreen(
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         isRestoringBackup = true
-        statusMessage = null
-        authError = null
+        localStatusMessage = null
+        GoogleAuthController.clearFeedback()
         scope.launch {
             val db = AsserWalletDatabase.getInstance(context.applicationContext)
             val result = LocalBackupManager.restoreFromUri(context, db, uri, preferences)
             isRestoringBackup = false
             result.onSuccess { backup ->
-                statusMessage = "تمت استعادة النسخة الاحتياطية (${backup.monthsCount} شهور، ${backup.subItemsCount} بنداً)."
+                localStatusMessage = "تمت استعادة النسخة الاحتياطية (${backup.monthsCount} شهور، ${backup.subItemsCount} بنداً)."
             }.onFailure { err ->
-                statusMessage = "فشلت الاستعادة: ${err.localizedMessage ?: "ملف غير صالح"}"
+                localStatusMessage = "فشلت الاستعادة: ${err.localizedMessage ?: "ملف غير صالح"}"
             }
         }
     }
@@ -202,18 +204,12 @@ fun AuthScreen(
                     Button(
                         onClick = {
                             if (isSigningIn) return@Button
-                            isSigningIn = true
-                            authError = null
-                            statusMessage = null
-                            scope.launch {
-                                val outcome = signInWithGoogleCredentialManager(context, credentialManager)
-                                isSigningIn = false
-                                when (outcome) {
-                                    is GoogleSignInOutcome.Success -> onAuthSuccess()
-                                    is GoogleSignInOutcome.Cancelled -> statusMessage = outcome.message
-                                    is GoogleSignInOutcome.Error -> authError = outcome
-                                }
-                            }
+                            localStatusMessage = null
+                            GoogleAuthController.startGoogleSignIn(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onSuccess = onAuthSuccess
+                            )
                         },
                         enabled = !isSigningIn && !isRestoringBackup,
                         modifier = Modifier
@@ -404,7 +400,7 @@ fun AuthScreen(
                                     onClick = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                         cm?.setPrimaryClip(ClipData.newPlainText("AsserWallet SHA-1", sha1))
-                                        statusMessage = "تم نسخ بصمة SHA-1 للحافظة."
+                                        localStatusMessage = "تم نسخ بصمة SHA-1 للحافظة."
                                     }
                                 ) {
                                     Icon(

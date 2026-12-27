@@ -37,14 +37,14 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "BudgetAiService"
-const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 val SUPPORTED_GEMINI_MODELS = listOf(
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash"
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite"
 )
 private const val PRIMARY_MODEL = DEFAULT_GEMINI_MODEL
-private const val FALLBACK_MODEL = "gemini-2.5-flash-lite"
+private const val FALLBACK_MODEL = "gemini-3.1-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 28_000L
 private const val FALLBACK_TIMEOUT_MS = 30_000L
 private const val STATEMENT_PRIMARY_TIMEOUT_MS = 32_000L
@@ -277,9 +277,9 @@ class BudgetAiService(
 
     private fun resolvePersonalApiKey(): String = personalApiKeyProvider().trim()
 
-    private fun resolveSelectedModel(): String {
-        val raw = selectedModelProvider().trim().removePrefix("models/")
-        return if (raw.isBlank() || raw == "gemini-4-hydrogen" || raw == "gemini-3.5-flash-lite") {
+    private fun resolveSelectedModel(modelOverride: String? = null): String {
+        val raw = (modelOverride ?: selectedModelProvider()).trim().removePrefix("models/")
+        return if (raw.isBlank() || raw == "gemini-4-hydrogen") {
             DEFAULT_GEMINI_MODEL
         } else {
             raw
@@ -288,7 +288,8 @@ class BudgetAiService(
 
     private fun resolveFallbackModel(primary: String): String {
         return when (primary) {
-            "gemini-2.5-flash-lite" -> "gemini-2.0-flash"
+            "gemini-3.1-flash-lite" -> "gemini-2.5-flash-lite"
+            "gemini-2.5-flash-lite" -> "gemini-3.5-flash-lite"
             else -> FALLBACK_MODEL
         }
     }
@@ -437,7 +438,12 @@ class BudgetAiService(
                         throw IllegalStateException("مفتاح Gemini API غير صالح أو مقيّد (HTTP $code): $apiMsg")
                     }
                     if (code == 404) {
-                        throw IllegalStateException("النموذج «$modelName» غير متاح (HTTP 404). اختر gemini-2.5-flash من الإعدادات. ($apiMsg)")
+                        val suggestion = if (modelName == DEFAULT_GEMINI_MODEL) {
+                            "جرّب gemini-3.1-flash-lite أو نموذجاً آخر من الإعدادات."
+                        } else {
+                            "اختر $DEFAULT_GEMINI_MODEL من الإعدادات."
+                        }
+                        throw IllegalStateException("النموذج «$modelName» غير متاح (HTTP 404). $suggestion ($apiMsg)")
                     }
                     if (code == 429 || code == 503 || code == 504) {
                         throw RestTransientException("HTTP $code ($modelName): $apiMsg")
@@ -491,7 +497,8 @@ class BudgetAiService(
     suspend fun processBudgetMessage(
         userMessage: String,
         compactBudgetJson: String,
-        recentHistory: List<ChatMessageEntity>
+        recentHistory: List<ChatMessageEntity>,
+        modelOverride: String? = null
     ): AiBudgetResult {
         val personalKey = resolvePersonalApiKey()
         val usingPersonalKey = personalKey.isNotBlank()
@@ -499,7 +506,7 @@ class BudgetAiService(
             ensureFirebaseReady()
         }
         val startMs = System.currentTimeMillis()
-        val primaryModel = resolveSelectedModel()
+        val primaryModel = resolveSelectedModel(modelOverride)
         val fallbackModel = resolveFallbackModel(primaryModel)
         var modelUsed = primaryModel
         var usedFallback = false
@@ -617,7 +624,8 @@ $userMessage
         rawBytes: ByteArray,
         mimeType: String,
         fileName: String,
-        activeMonthYearMonth: String?
+        activeMonthYearMonth: String?,
+        modelOverride: String? = null
     ): ParsedStatementPreview {
         val personalKey = resolvePersonalApiKey()
         val usingPersonalKey = personalKey.isNotBlank()
@@ -636,7 +644,7 @@ $userMessage
             "تاريخ الإقفال الشهري هو يوم 20. الدورة المستهدفة للتطبيق هي: $targetYm. " +
             "استخرج أقساط RLOP (إن وجدت) والمعاملات بعد يوم 20 وإجمالي المستحق للدورة القادمة."
 
-        val primaryModel = resolveSelectedModel()
+        val primaryModel = resolveSelectedModel(modelOverride)
         val fallbackModel = resolveFallbackModel(primaryModel)
         var modelUsed = primaryModel
         var usedFallback = false

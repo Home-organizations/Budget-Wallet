@@ -478,11 +478,13 @@ class BudgetViewModel(
                 )
 
                 val currentSummary = repository.getBudgetSummarySnapshot(monthId)
+                val persistedModel = preferences.geminiModel.first()
                 val preview = aiService.parseBankStatementAttachment(
                     rawBytes = rawBytes,
                     mimeType = mimeType,
                     fileName = fileName,
-                    activeMonthYearMonth = currentSummary?.month?.yearMonth
+                    activeMonthYearMonth = currentSummary?.month?.yearMonth,
+                    modelOverride = persistedModel
                 )
 
                 if (preview.usedFallback) {
@@ -530,11 +532,13 @@ class BudgetViewModel(
                     ?: throw IllegalStateException("لا توجد دورة شهرية نشطة حالياً.")
                 val recentHistory = repository.getRecentChatMessages(limit = 6)
                 val compactJson = repository.buildCompactBudgetJson(currentSummary)
+                val persistedModel = preferences.geminiModel.first()
 
                 val result = aiService.processBudgetMessage(
                     userMessage = text,
                     compactBudgetJson = compactJson,
-                    recentHistory = recentHistory
+                    recentHistory = recentHistory,
+                    modelOverride = persistedModel
                 )
 
                 if (result.fallbackNotice != null) {
