@@ -259,10 +259,43 @@ object DiagnosticLogger {
         if (loaded.isEmpty()) return
         val (usedMb, maxMb) = readMemoryMb()
         val merged = synchronized(lock) {
-            if (maxId >= nextId.get()) nextId.set(maxId + 1L)
             val currentLive = entriesDeque.toList()
+            val usedIds = mutableSetOf<Long>()
+            val combined = mutableListOf<DiagnosticEntry>()
+
+            currentLive.forEach { entry ->
+                if (usedIds.add(entry.id)) {
+                    combined.add(entry)
+                }
+            }
+
+            if (maxId >= nextId.get()) nextId.set(maxId + 1L)
+
+            loaded.forEach { entry ->
+                val isDuplicateContent = combined.any {
+                    it.timestampMs == entry.timestampMs &&
+                        it.category == entry.category &&
+                        it.message == entry.message
+                }
+                if (isDuplicateContent) return@forEach
+                val uniqueId = if (usedIds.add(entry.id)) {
+                    entry.id
+                } else {
+                    var candidate = nextId.getAndIncrement()
+                    while (!usedIds.add(candidate)) {
+                        candidate = nextId.getAndIncrement()
+                    }
+                    candidate
+                }
+                combined.add(if (uniqueId == entry.id) entry else entry.copy(id = uniqueId))
+            }
+
             entriesDeque.clear()
-            (currentLive + loaded).take(MAX_ENTRIES).forEach { entriesDeque.addLast(it) }
+            combined
+                .sortedByDescending { it.timestampMs }
+                .take(MAX_ENTRIES)
+                .forEach { entriesDeque.addLast(it) }
+
             DiagnosticSnapshot(
                 totalClicks = totalClicks,
                 totalDbOps = totalDbOps,

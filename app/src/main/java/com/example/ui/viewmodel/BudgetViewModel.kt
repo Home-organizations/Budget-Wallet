@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.BudgetAiService
 import com.example.data.ai.BudgetToolAction
 import com.example.data.ai.BudgetToolType
+import com.example.data.ai.DEFAULT_GEMINI_MODEL
 import com.example.data.ai.ParsedStatementPreview
 import com.example.data.local.BudgetRepository
 import com.example.data.local.BudgetSummary
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -74,6 +76,13 @@ class BudgetViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = "حساب محلي • اضغط لتعديل الاسم"
+        )
+
+    val selectedGeminiModel: StateFlow<String> = preferences.geminiModel
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = DEFAULT_GEMINI_MODEL
         )
 
     private var salaryWriteJob: Job? = null
@@ -121,6 +130,15 @@ class BudgetViewModel(
     init {
         viewModelScope.launch {
             val seededOrLatestId = repository.ensureSeeded()
+            if (!preferences.jan2027SalaryResetDone.first()) {
+                repository.resetFutureUnreceivedSalariesOnce()
+                preferences.setJan2027SalaryResetDone(true)
+                DiagnosticLogger.log(
+                    DiagnosticCategory.OPTION,
+                    "Applied one-time future salary received reset (>= 2027-01)"
+                )
+            }
+            repository.ensureRecurringCarriedOverToMonth(seededOrLatestId)
             _activeMonthId.value = seededOrLatestId
             preferences.setActiveMonthId(seededOrLatestId)
             DiagnosticLogger.refreshMemory()
@@ -150,10 +168,19 @@ class BudgetViewModel(
         }
     }
 
+    fun updateGeminiModel(model: String) {
+        val cleaned = model.trim().ifBlank { DEFAULT_GEMINI_MODEL }
+        DiagnosticLogger.log(DiagnosticCategory.OPTION, "Selected Gemini model: $cleaned")
+        viewModelScope.launch {
+            preferences.setGeminiModel(cleaned)
+        }
+    }
+
     fun selectMonth(monthId: Long) {
         DiagnosticLogger.log(DiagnosticCategory.CLICK, "Selected month #$monthId")
         _activeMonthId.value = monthId
         viewModelScope.launch {
+            repository.ensureRecurringCarriedOverToMonth(monthId)
             preferences.setActiveMonthId(monthId)
         }
     }
@@ -222,6 +249,19 @@ class BudgetViewModel(
         val monthId = _activeMonthId.value ?: return
         viewModelScope.launch {
             repository.setExtraIncentives(monthId, amount)
+        }
+    }
+
+    fun toggleSalaryReceived(received: Boolean, dateMillis: Long? = null) {
+        val monthId = _activeMonthId.value ?: return
+        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Salary received=$received for month #$monthId")
+        viewModelScope.launch {
+            repository.setSalaryReceived(monthId, received, dateMillis)
+            _snackbarMessage.value = if (received) {
+                "تم تأكيد استلام الراتب الأساسي"
+            } else {
+                "تم تحديث الراتب الأساسي: لم يُستلم بعد"
+            }
         }
     }
 
@@ -294,13 +334,20 @@ class BudgetViewModel(
         }
     }
 
-    fun addIncomeEntry(name: String, type: String, amount: Double, isReceived: Boolean = true) {
+    fun addIncomeEntry(
+        name: String,
+        type: String,
+        amount: Double,
+        isReceived: Boolean = false,
+        isRecurring: Boolean = false
+    ) {
         val monthId = _activeMonthId.value ?: return
         if (name.isBlank() || amount <= 0.0) return
         viewModelScope.launch {
-            repository.addIncomeEntry(monthId, name, type, amount, isReceived)
+            repository.addIncomeEntry(monthId, name, type, amount, isReceived, isRecurring)
             val label = if (isReceived) "مستلم" else "متوقع"
-            _snackbarMessage.value = "تم إضافة دخل «${name.trim()}» ($label)"
+            val recLabel = if (isRecurring) " • متكرر" else ""
+            _snackbarMessage.value = "تم إضافة دخل «${name.trim()}» ($label$recLabel)"
         }
     }
 
@@ -309,12 +356,23 @@ class BudgetViewModel(
         name: String,
         type: String,
         amount: Double,
-        isReceived: Boolean = true
+        isReceived: Boolean = false,
+        isRecurring: Boolean = false,
+        applyToFutureMonths: Boolean = false
     ) {
         if (name.isBlank() || amount <= 0.0) return
         viewModelScope.launch {
-            repository.updateIncomeEntry(entryId, name, type, amount, isReceived)
-            _snackbarMessage.value = "تم تحديث بند الدخل"
+            repository.updateIncomeEntry(
+                entryId = entryId,
+                name = name,
+                type = type,
+                amount = amount,
+                isReceived = isReceived,
+                isRecurring = isRecurring,
+                applyToFutureMonths = applyToFutureMonths
+            )
+            val suffix = if (applyToFutureMonths) " (ولجميع الشهور القادمة)" else ""
+            _snackbarMessage.value = "تم تحديث بند الدخل$suffix"
         }
     }
 

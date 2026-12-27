@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -514,10 +515,10 @@ fun FaultPanelSheet(
                     }
                 }
 
-                items(
+                itemsIndexed(
                     items = diag.recentEntries.take(60),
-                    key = { "diag_${it.id}" }
-                ) { entry ->
+                    key = { index, log -> "diag_${index}_${log.timestampMs}_${log.id}" }
+                ) { _, entry ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),

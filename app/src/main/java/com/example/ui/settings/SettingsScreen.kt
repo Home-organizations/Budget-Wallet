@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,7 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Login
+import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Speed
@@ -40,6 +43,8 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,6 +76,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.BuildConfig
+import com.example.data.ai.BudgetAiService
+import com.example.data.ai.DEFAULT_GEMINI_MODEL
+import com.example.data.ai.SUPPORTED_GEMINI_MODELS
 import com.example.data.local.AsserWalletDatabase
 import com.example.data.local.LocalBackupManager
 import com.example.data.local.MonthEntity
@@ -89,6 +97,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     userName: String,
@@ -99,6 +108,8 @@ fun SettingsScreen(
     hasPersonalApiKey: Boolean = false,
     secureKeyStore: SecureKeyStore? = null,
     onGeminiKeyChanged: (Boolean) -> Unit = {},
+    selectedGeminiModel: String = DEFAULT_GEMINI_MODEL,
+    onGeminiModelChanged: (String) -> Unit = {},
     isSignedInWithGoogle: Boolean = false,
     preferences: PreferencesRepository? = null,
     crashCount: Int = 0,
@@ -125,6 +136,9 @@ fun SettingsScreen(
     var geminiKeyInput by remember { mutableStateOf("") }
     var showGeminiKeyText by remember { mutableStateOf(false) }
     var geminiKeyStatus by remember { mutableStateOf<String?>(null) }
+    var geminiKeyStatusIsError by remember { mutableStateOf(false) }
+    var isTestingGeminiKey by remember { mutableStateOf(false) }
+    var customModelInput by remember(selectedGeminiModel) { mutableStateOf(selectedGeminiModel) }
     var storedKeySuffix by remember(hasPersonalApiKey, keyStore) {
         mutableStateOf(
             keyStore.getGeminiApiKey().takeIf { it.isNotBlank() }?.let { raw ->
@@ -275,7 +289,7 @@ fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "التخزين: محلي 100% على الجهاز (Room v5)",
+                                text = "التخزين: محلي 100% على الجهاز (Room v6)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
@@ -306,23 +320,21 @@ fun SettingsScreen(
                             Text("تسجيل الخروج من حساب Google")
                         }
                     } else {
-                        if (isFirebaseReady) {
-                            Button(
-                                onClick = onSwitchToGoogleSignIn,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("switch_to_google_sign_in_button"),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Login,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("تسجيل الدخول بحساب Google")
-                            }
+                        Button(
+                            onClick = onSwitchToGoogleSignIn,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("switch_to_google_sign_in_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Login,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("تسجيل الدخول بحساب Google")
                         }
                         OutlinedButton(
                             onClick = { showEditProfileDialog = true },
@@ -447,6 +459,7 @@ fun SettingsScreen(
                         onValueChange = {
                             geminiKeyInput = it
                             geminiKeyStatus = null
+                            geminiKeyStatusIsError = false
                         },
                         label = { Text(if (isKeySaved) "تحديث المفتاح الشخصي" else "أدخل مفتاح Gemini API") },
                         placeholder = { Text("الصق مفتاحك الشخصي هنا") },
@@ -476,6 +489,66 @@ fun SettingsScreen(
                             .testTag("gemini_api_key_input")
                     )
 
+                    // Gemini Model Selector (chips + custom model input)
+                    Text(
+                        text = "نموذج Gemini المستخدم (الافتراضي: $DEFAULT_GEMINI_MODEL):",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SUPPORTED_GEMINI_MODELS.forEach { modelId ->
+                            FilterChip(
+                                selected = selectedGeminiModel == modelId,
+                                onClick = {
+                                    customModelInput = modelId
+                                    onGeminiModelChanged(modelId)
+                                    geminiKeyStatus = "تم اختيار النموذج: $modelId"
+                                    geminiKeyStatusIsError = false
+                                },
+                                label = { Text(modelId, maxLines = 1) },
+                                modifier = Modifier.testTag("gemini_model_chip_$modelId")
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = customModelInput,
+                            onValueChange = { customModelInput = it },
+                            label = { Text("اسم نموذج مخصص") },
+                            placeholder = { Text(DEFAULT_GEMINI_MODEL) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("gemini_custom_model_input")
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val cleaned = customModelInput.trim().ifBlank { DEFAULT_GEMINI_MODEL }
+                                customModelInput = cleaned
+                                onGeminiModelChanged(cleaned)
+                                geminiKeyStatus = "تم حفظ النموذج: $cleaned"
+                                geminiKeyStatusIsError = false
+                            },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("save_gemini_model_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("تطبيق")
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -485,6 +558,7 @@ fun SettingsScreen(
                                 val trimmed = geminiKeyInput.trim()
                                 if (trimmed.isEmpty()) {
                                     geminiKeyStatus = "الرجاء لصق مفتاح Gemini API صحيح قبل الحفظ."
+                                    geminiKeyStatusIsError = true
                                 } else {
                                     keyStore.saveGeminiApiKey(trimmed)
                                     storedKeySuffix = if (trimmed.length >= 4) trimmed.takeLast(4) else "****"
@@ -496,6 +570,7 @@ fun SettingsScreen(
                                         "Personal Gemini API key saved locally (length=${trimmed.length})"
                                     )
                                     geminiKeyStatus = "تم حفظ المفتاح الشخصي محلياً بتشفير AES-256-GCM بنجاح."
+                                    geminiKeyStatusIsError = false
                                 }
                             },
                             modifier = Modifier
@@ -526,6 +601,7 @@ fun SettingsScreen(
                                         "Personal Gemini API key removed from local store"
                                     )
                                     geminiKeyStatus = "تم حذف المفتاح الشخصي من الجهاز."
+                                    geminiKeyStatusIsError = false
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -548,16 +624,76 @@ fun SettingsScreen(
                         }
                     }
 
+                    // Test connection & API key button
+                    OutlinedButton(
+                        onClick = {
+                            if (isTestingGeminiKey) return@OutlinedButton
+                            val keyToTest = geminiKeyInput.trim().ifBlank { keyStore.getGeminiApiKey().trim() }
+                            val modelToTest = customModelInput.trim().ifBlank { selectedGeminiModel }
+                            if (keyToTest.isEmpty()) {
+                                geminiKeyStatus = "أدخل أو احفظ مفتاح Gemini API أولاً لاختبار الاتصال."
+                                geminiKeyStatusIsError = true
+                                return@OutlinedButton
+                            }
+                            isTestingGeminiKey = true
+                            geminiKeyStatus = null
+                            geminiKeyStatusIsError = false
+                            scope.launch {
+                                val res = BudgetAiService().testPersonalApiKey(keyToTest, modelToTest)
+                                isTestingGeminiKey = false
+                                res.onSuccess { (latencyMs, usedModel) ->
+                                    geminiKeyStatus = "نجح الاتصال بمفتاح Gemini! النموذج: $usedModel (${latencyMs} ms)"
+                                    geminiKeyStatusIsError = false
+                                }.onFailure { err ->
+                                    geminiKeyStatus = "فشل اختبار الاتصال: ${err.localizedMessage ?: "خطأ غير معروف"}"
+                                    geminiKeyStatusIsError = true
+                                }
+                            }
+                        },
+                        enabled = !isTestingGeminiKey,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("test_gemini_key_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                    ) {
+                        if (isTestingGeminiKey) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("جاري اختبار الاتصال والمفتاح...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.NetworkCheck,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("اختبار الاتصال والمفتاح")
+                        }
+                    }
+
                     geminiKeyStatus?.let { status ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
+                            color = if (geminiKeyStatusIsError) {
+                                AsserTheme.colors.deficitBackground
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer
+                            }
                         ) {
                             Text(
                                 text = status,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = if (geminiKeyStatusIsError) {
+                                    AsserTheme.colors.deficit
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
@@ -969,10 +1105,10 @@ fun SettingsScreen(
             }
         }
 
-        items(
+        itemsIndexed(
             items = diag.recentEntries.take(20),
-            key = { it.id }
-        ) { entry ->
+            key = { index, entry -> "settings_diag_${index}_${entry.timestampMs}_${entry.id}" }
+        ) { _, entry ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(10.dp),

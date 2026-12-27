@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.asserwallet.mvrkqx"
     minSdk = 24
     targetSdk = 37
-    versionCode = 12
-    versionName = "2.0"
+    versionCode = 13
+    versionName = "2.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -122,7 +122,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

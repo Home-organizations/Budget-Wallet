@@ -20,10 +20,8 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -31,7 +29,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,8 +37,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -55,6 +52,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.isFirebaseReady
 import com.example.auth.signOutFromGoogle
 import com.example.data.ai.BudgetAiService
+import com.example.data.ai.DEFAULT_GEMINI_MODEL
 import com.example.data.local.AsserWalletDatabase
 import com.example.data.local.BudgetRepository
 import com.example.data.local.PreferencesRepository
@@ -63,12 +61,10 @@ import com.example.diagnostics.CrashReportManager
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
 import com.example.ui.auth.AuthScreen
-import com.example.ui.chat.BudgetChatPanel
 import com.example.ui.chat.ChatScreen
 import com.example.ui.dashboard.DashboardScreen
 import com.example.ui.diagnostics.FaultPanelSheet
 import com.example.ui.settings.SettingsScreen
-import com.example.ui.theme.AsserTheme
 import com.example.ui.theme.AsserWalletTheme
 import com.example.ui.viewmodel.BudgetViewModel
 import com.google.firebase.Firebase
@@ -97,7 +93,10 @@ fun AsserWalletAppRoot() {
     }
     val isDarkTheme by preferences.isDarkTheme.collectAsStateWithLifecycle(initialValue = true)
     val isGuestMode by preferences.isGuestMode.collectAsStateWithLifecycle(initialValue = false)
+    val selectedGeminiModel by preferences.geminiModel.collectAsStateWithLifecycle(initialValue = DEFAULT_GEMINI_MODEL)
+    val latestGeminiModel = rememberUpdatedState(selectedGeminiModel)
     val firebaseReady = remember(context) { isFirebaseReady(context) }
+    var forceShowAuthScreen by remember { mutableStateOf(false) }
 
     var currentUser by remember(firebaseReady) {
         mutableStateOf<FirebaseUser?>(
@@ -125,10 +124,16 @@ fun AsserWalletAppRoot() {
     }
 
     AsserWalletTheme(darkTheme = isDarkTheme) {
-        if (firebaseReady && currentUser == null && !isGuestMode) {
+        if (forceShowAuthScreen || (firebaseReady && currentUser == null && !isGuestMode)) {
+            if (forceShowAuthScreen) {
+                BackHandler {
+                    forceShowAuthScreen = false
+                }
+            }
             AuthScreen(
                 preferences = preferences,
                 onAuthSuccess = {
+                    forceShowAuthScreen = false
                     scope.launch { preferences.setGuestMode(false) }
                     currentUser = try {
                         Firebase.auth.currentUser
@@ -137,6 +142,7 @@ fun AsserWalletAppRoot() {
                     }
                 },
                 onContinueAsGuest = {
+                    forceShowAuthScreen = false
                     scope.launch { preferences.setGuestMode(true) }
                 }
             )
@@ -172,7 +178,8 @@ fun AsserWalletAppRoot() {
                                 repository = BudgetRepository(db.budgetDao()),
                                 preferences = preferences,
                                 aiService = BudgetAiService(
-                                    personalApiKeyProvider = { secureKeyStore.getGeminiApiKey() }
+                                    personalApiKeyProvider = { secureKeyStore.getGeminiApiKey() },
+                                    selectedModelProvider = { latestGeminiModel.value }
                                 )
                             )
                         }
@@ -190,8 +197,9 @@ fun AsserWalletAppRoot() {
                     isSignedInWithGoogle = signedInWithGoogle,
                     preferences = preferences,
                     onSwitchToGoogleSignIn = {
+                        DiagnosticLogger.log(DiagnosticCategory.AUTH, "Opening AuthScreen from Settings (firebaseReady=$firebaseReady)")
+                        forceShowAuthScreen = true
                         scope.launch {
-                            DiagnosticLogger.log(DiagnosticCategory.AUTH, "Leaving guest mode to open AuthScreen")
                             preferences.setGuestMode(false)
                         }
                     },
@@ -231,6 +239,7 @@ private fun MainAuthenticatedShell(
     val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
     val localDisplayName by viewModel.localDisplayName.collectAsStateWithLifecycle()
     val localSubtitle by viewModel.localSubtitle.collectAsStateWithLifecycle()
+    val selectedGeminiModel by viewModel.selectedGeminiModel.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val crashes by CrashReportManager.crashes.collectAsStateWithLifecycle()
 
@@ -238,7 +247,6 @@ private fun MainAuthenticatedShell(
     val effectiveUserEmail = if (isSignedInWithGoogle) userEmail else localSubtitle
 
     var currentTab by remember { mutableStateOf(AppTab.DASHBOARD) }
-    var showQuickChatSheet by remember { mutableStateOf(false) }
     var showFaultPanelSheet by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -305,33 +313,6 @@ private fun MainAuthenticatedShell(
                     )
                 }
             }
-        },
-        floatingActionButton = {
-            if (currentTab == AppTab.DASHBOARD) {
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        DiagnosticLogger.log(DiagnosticCategory.CLICK, "Opened quick AI chat bottom sheet")
-                        showQuickChatSheet = true
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.testTag("quick_ai_chat_fab"),
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = "فتح شات المساعد الذكي"
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = "مساعد الميزانية",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                )
-            }
         }
     ) { innerPadding ->
         when (currentTab) {
@@ -356,6 +337,7 @@ private fun MainAuthenticatedShell(
                 },
                 onBaseSalaryChange = viewModel::updateMonthlyIncome,
                 onBaseSalaryCommitNow = viewModel::commitMonthlyIncomeNow,
+                onToggleSalaryReceived = viewModel::toggleSalaryReceived,
                 onExtraIncentivesChange = viewModel::updateExtraIncentives,
                 onAddIncomeEntry = viewModel::addIncomeEntry,
                 onUpdateIncomeEntry = viewModel::updateIncomeEntry,
@@ -407,6 +389,8 @@ private fun MainAuthenticatedShell(
                 hasPersonalApiKey = hasPersonalApiKey,
                 secureKeyStore = secureKeyStore,
                 onGeminiKeyChanged = onGeminiKeyChanged,
+                selectedGeminiModel = selectedGeminiModel,
+                onGeminiModelChanged = viewModel::updateGeminiModel,
                 isSignedInWithGoogle = isSignedInWithGoogle,
                 preferences = preferences,
                 crashCount = crashes.size,
@@ -435,59 +419,6 @@ private fun MainAuthenticatedShell(
                     .fillMaxSize()
                     .padding(innerPadding)
             )
-        }
-    }
-
-    if (showQuickChatSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showQuickChatSheet = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.background,
-            contentColor = MaterialTheme.colorScheme.onBackground
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.76f)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = AsserTheme.colors.gold,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "شات تعديل الميزانية السريع",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                BudgetChatPanel(
-                    messages = chatMessages,
-                    sendState = chatSendState,
-                    onSendMessage = viewModel::sendChatMessage,
-                    isFirebaseReady = isFirebaseReady,
-                    hasPersonalApiKey = hasPersonalApiKey,
-                    fallbackNotice = fallbackNotice,
-                    onDismissFallbackNotice = viewModel::dismissFallbackNotice,
-                    pendingPreviews = pendingStatementPreviews,
-                    onAttachFile = { uri, mime, name ->
-                        viewModel.analyzeChatAttachment(context.contentResolver, uri, mime, name)
-                    },
-                    onApplyPreview = viewModel::applyStatementPreview,
-                    onDismissPreview = viewModel::dismissStatementPreview,
-                    modifier = Modifier.weight(1f)
-                )
-            }
         }
     }
 

@@ -26,6 +26,7 @@ class PreferencesRepository(private val context: Context) {
         val AVATAR_UPDATED_AT = longPreferencesKey("avatar_updated_at")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val IS_GUEST_MODE = booleanPreferencesKey("is_guest_mode")
+        val JAN_2027_SALARY_RESET_DONE = booleanPreferencesKey("jan_2027_salary_reset_done")
     }
 
     // Default theme is Dark Emerald & Navy as requested by the user.
@@ -58,7 +59,15 @@ class PreferencesRepository(private val context: Context) {
     }
 
     val geminiModel: Flow<String> = context.asserPrefsDataStore.data.map { prefs ->
-        prefs[Keys.GEMINI_MODEL].orEmpty().ifBlank { DEFAULT_GEMINI_MODEL }
+        val raw = prefs[Keys.GEMINI_MODEL].orEmpty().trim().removePrefix("models/")
+        when {
+            raw.isBlank() || raw == "gemini-4-hydrogen" || raw == "gemini-3.5-flash-lite" -> DEFAULT_GEMINI_MODEL
+            else -> raw
+        }
+    }
+
+    val jan2027SalaryResetDone: Flow<Boolean> = context.asserPrefsDataStore.data.map { prefs ->
+        prefs[Keys.JAN_2027_SALARY_RESET_DONE] ?: false
     }
 
     suspend fun setDarkTheme(isDark: Boolean) {
@@ -103,6 +112,12 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setGeminiModel(model: String) {
         context.asserPrefsDataStore.edit { prefs ->
             prefs[Keys.GEMINI_MODEL] = model.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
+        }
+    }
+
+    suspend fun setJan2027SalaryResetDone(done: Boolean) {
+        context.asserPrefsDataStore.edit { prefs ->
+            prefs[Keys.JAN_2027_SALARY_RESET_DONE] = done
         }
     }
 }

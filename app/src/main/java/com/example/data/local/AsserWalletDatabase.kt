@@ -19,7 +19,7 @@ import com.example.ui.theme.CategoryGreenHex
         SubItemEntity::class,
         ChatMessageEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AsserWalletDatabase : RoomDatabase() {
@@ -301,6 +301,17 @@ abstract class AsserWalletDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Safe non-destructive migration v5 -> v6 adding recurring income tracking columns.
+         * Zero table drops, zero data loss.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "income_entries", "isRecurring", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "income_entries", "seriesId", "TEXT DEFAULT NULL")
+            }
+        }
+
         private fun tableExists(db: SupportSQLiteDatabase, tableName: String): Boolean {
             db.query("SELECT name FROM sqlite_master WHERE type='table' AND name=?", arrayOf(tableName)).use { cursor ->
                 return cursor.moveToFirst()
@@ -341,7 +352,7 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                     AsserWalletDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { instance = it }
             }
@@ -353,7 +364,8 @@ abstract class AsserWalletDatabase : RoomDatabase() {
                     title = DEFAULT_MONTH_TITLE,
                     monthlyIncome = DEFAULT_MONTHLY_INCOME,
                     extraIncentives = null,
-                    yearMonth = DEFAULT_YEAR_MONTH
+                    yearMonth = DEFAULT_YEAR_MONTH,
+                    salaryReceived = true
                 )
             )
 

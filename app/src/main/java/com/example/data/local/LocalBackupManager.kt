@@ -27,7 +27,7 @@ data class BackupSummary(
  */
 object LocalBackupManager {
     private const val BACKUP_FORMAT = "asserwallet_local_backup"
-    private const val BACKUP_SCHEMA_VERSION = 5
+    private const val BACKUP_SCHEMA_VERSION = 6
     private const val MAX_BACKUP_BYTES = 15L * 1024L * 1024L
 
     suspend fun exportToUri(
@@ -74,6 +74,8 @@ object LocalBackupManager {
                             put("amount", entry.amount)
                             put("isReceived", entry.isReceived)
                             if (entry.receivedDate != null) put("receivedDate", entry.receivedDate)
+                            put("isRecurring", entry.isRecurring)
+                            if (entry.seriesId != null) put("seriesId", entry.seriesId)
                             put("createdAt", entry.createdAt)
                         }
                     )
@@ -415,6 +417,8 @@ object LocalBackupManager {
             amount = amount,
             isReceived = obj.optBooleanAny(true, "isReceived", "is_received"),
             receivedDate = obj.optNullableLongAny("receivedDate", "received_date"),
+            isRecurring = obj.optBooleanAny(false, "isRecurring", "is_recurring"),
+            seriesId = obj.optNullableStringAny("seriesId", "series_id"),
             createdAt = obj.optFirstLong("createdAt", "created_at") ?: System.currentTimeMillis()
         )
     }

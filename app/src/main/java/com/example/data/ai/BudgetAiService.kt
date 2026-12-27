@@ -27,19 +27,40 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URL
-import javax.net.ssl.HttpsURLConnection
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "BudgetAiService"
-const val DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+val SUPPORTED_GEMINI_MODELS = listOf(
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash"
+)
 private const val PRIMARY_MODEL = DEFAULT_GEMINI_MODEL
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 20_000L
-private const val FALLBACK_TIMEOUT_MS = 25_000L
-private const val STATEMENT_PRIMARY_TIMEOUT_MS = 25_000L
-private const val STATEMENT_FALLBACK_TIMEOUT_MS = 30_000L
+private const val FALLBACK_MODEL = "gemini-2.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 28_000L
+private const val FALLBACK_TIMEOUT_MS = 30_000L
+private const val STATEMENT_PRIMARY_TIMEOUT_MS = 32_000L
+private const val STATEMENT_FALLBACK_TIMEOUT_MS = 35_000L
+
+private val geminiHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+}
+
+private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -136,7 +157,8 @@ private val STATEMENT_SYSTEM_INSTRUCTION = """
 """.trimIndent()
 
 class BudgetAiService(
-    private val personalApiKeyProvider: () -> String = { "" }
+    private val personalApiKeyProvider: () -> String = { "" },
+    private val selectedModelProvider: () -> String = { DEFAULT_GEMINI_MODEL }
 ) {
 
     private val chatResponseSchema = Schema.obj(
@@ -238,7 +260,6 @@ class BudgetAiService(
     )
 
     private val primaryChatModel by lazy {
-        // gemini-4-hydrogen rejects MINIMAL with HTTP 400; LOW minimizes latency safely.
         buildModel(PRIMARY_MODEL, ThinkingLevel.LOW, chatResponseSchema, SYSTEM_INSTRUCTION_TEXT)
     }
 
@@ -256,6 +277,22 @@ class BudgetAiService(
 
     private fun resolvePersonalApiKey(): String = personalApiKeyProvider().trim()
 
+    private fun resolveSelectedModel(): String {
+        val raw = selectedModelProvider().trim().removePrefix("models/")
+        return if (raw.isBlank() || raw == "gemini-4-hydrogen" || raw == "gemini-3.5-flash-lite") {
+            DEFAULT_GEMINI_MODEL
+        } else {
+            raw
+        }
+    }
+
+    private fun resolveFallbackModel(primary: String): String {
+        return when (primary) {
+            "gemini-2.5-flash-lite" -> "gemini-2.0-flash"
+            else -> FALLBACK_MODEL
+        }
+    }
+
     private fun ensureFirebaseReady() {
         try {
             FirebaseApp.getInstance()
@@ -266,30 +303,24 @@ class BudgetAiService(
         }
     }
 
-    private suspend fun callDirectGeminiRest(
+    /**
+     * Lightweight connection test for the user's personal Gemini API key & selected model.
+     * Returns latency in ms + model name on success, or exact HTTP error details on failure.
+     */
+    suspend fun testPersonalApiKey(
         apiKey: String,
-        modelName: String,
-        thinkingLevel: String,
-        systemInstruction: String,
-        parts: JSONArray,
-        timeoutMs: Long
-    ): String = withContext(Dispatchers.IO) {
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
-        val conn = (url.openConnection() as HttpsURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = timeoutMs.toInt()
-            readTimeout = timeoutMs.toInt()
-            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            // Send user-supplied key strictly via HTTP header (never in URL query string).
-            setRequestProperty("x-goog-api-key", apiKey)
+        modelName: String
+    ): Result<Pair<Long, String>> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        val cleanModel = modelName.trim().removePrefix("models/").ifBlank { DEFAULT_GEMINI_MODEL }
+        if (cleanKey.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("أدخل مفتاح Gemini API أولاً قبل الاختبار."))
         }
+        val startMs = System.currentTimeMillis()
+        DiagnosticLogger.log(DiagnosticCategory.AI, "TEST ping -> $cleanModel (keyLen=${cleanKey.length})")
         try {
-            val body = JSONObject().apply {
-                put(
-                    "systemInstruction",
-                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
-                )
+            val parts = JSONArray().put(JSONObject().put("text", "Reply strictly with: OK"))
+            val bodyJson = JSONObject().apply {
                 put(
                     "contents",
                     JSONArray().put(
@@ -299,45 +330,144 @@ class BudgetAiService(
                         }
                     )
                 )
-                put(
-                    "generationConfig",
+                put("generationConfig", JSONObject().put("maxOutputTokens", 16))
+            }.toString()
+
+            val request = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent")
+                .addHeader("Content-Type", "application/json; charset=UTF-8")
+                .addHeader("x-goog-api-key", cleanKey)
+                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            geminiHttpClient.newCall(request).execute().use { response ->
+                val latency = System.currentTimeMillis() - startMs
+                val code = response.code
+                val respText = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val apiMsg = extractApiErrorMessage(respText)
+                    DiagnosticLogger.log(
+                        DiagnosticCategory.AI,
+                        "TEST failed HTTP $code model=$cleanModel: $apiMsg",
+                        latency
+                    )
+                    return@withContext Result.failure(
+                        IllegalStateException("فشل الاختبار (HTTP $code • $cleanModel): $apiMsg")
+                    )
+                }
+                DiagnosticLogger.log(
+                    DiagnosticCategory.AI,
+                    "TEST OK HTTP $code model=$cleanModel",
+                    latency
+                )
+                Result.success(latency to cleanModel)
+            }
+        } catch (e: IOException) {
+            val latency = System.currentTimeMillis() - startMs
+            val msg = e.localizedMessage ?: e.javaClass.simpleName
+            DiagnosticLogger.log(DiagnosticCategory.AI, "TEST IO error model=$cleanModel: $msg", latency)
+            Result.failure(IllegalStateException("خطأ شبكة أثناء الاختبار: $msg"))
+        } catch (e: Exception) {
+            val latency = System.currentTimeMillis() - startMs
+            val msg = e.localizedMessage ?: e.javaClass.simpleName
+            DiagnosticLogger.log(DiagnosticCategory.AI, "TEST error model=$cleanModel: $msg", latency)
+            Result.failure(IllegalStateException(msg))
+        }
+    }
+
+    private fun extractApiErrorMessage(rawError: String): String {
+        val redacted = DiagnosticLogger.redactSecrets(rawError)
+        return runCatching {
+            JSONObject(redacted).optJSONObject("error")?.optString("message").orEmpty()
+        }.getOrDefault("").ifBlank { redacted.take(220) }
+    }
+
+    private suspend fun callDirectGeminiRest(
+        apiKey: String,
+        modelName: String,
+        systemInstruction: String,
+        parts: JSONArray
+    ): String = withContext(Dispatchers.IO) {
+        val callStart = System.currentTimeMillis()
+        val bodyJson = JSONObject().apply {
+            put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
+            )
+            put(
+                "contents",
+                JSONArray().put(
                     JSONObject().apply {
-                        put("responseMimeType", "application/json")
-                        put("maxOutputTokens", 4096)
-                        put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
+                        put("role", "user")
+                        put("parts", parts)
                     }
                 )
-            }
-            conn.outputStream.use { out ->
-                out.write(body.toString().toByteArray(Charsets.UTF_8))
-                out.flush()
-            }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                val safeErr = DiagnosticLogger.redactSecrets(responseText.take(240))
-                if (code == 401 || code == 403) {
-                    throw IllegalStateException("مفتاح Gemini API الشخصي غير صالح أو مقيّد (HTTP $code). راجع المفتاح من الإعدادات.")
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("responseMimeType", "application/json")
+                    put("maxOutputTokens", 4096)
                 }
-                if (code == 429 || code == 503 || code == 504) {
-                    throw RestTransientException("HTTP $code: $safeErr")
+            )
+        }.toString()
+
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+            .addHeader("Content-Type", "application/json; charset=UTF-8")
+            // Send user-supplied key strictly via HTTP header (never in URL query string).
+            .addHeader("x-goog-api-key", apiKey)
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        DiagnosticLogger.log(DiagnosticCategory.AI, "REST -> $modelName (keyLen=${apiKey.length})")
+        try {
+            geminiHttpClient.newCall(request).execute().use { response ->
+                val latency = System.currentTimeMillis() - callStart
+                val code = response.code
+                val responseText = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val apiMsg = extractApiErrorMessage(responseText)
+                    DiagnosticLogger.log(
+                        DiagnosticCategory.AI,
+                        "REST HTTP $code model=$modelName: $apiMsg",
+                        latency
+                    )
+                    if (code == 401 || code == 403) {
+                        throw IllegalStateException("مفتاح Gemini API غير صالح أو مقيّد (HTTP $code): $apiMsg")
+                    }
+                    if (code == 404) {
+                        throw IllegalStateException("النموذج «$modelName» غير متاح (HTTP 404). اختر gemini-2.5-flash من الإعدادات. ($apiMsg)")
+                    }
+                    if (code == 429 || code == 503 || code == 504) {
+                        throw RestTransientException("HTTP $code ($modelName): $apiMsg")
+                    }
+                    throw IllegalStateException("خطأ من Gemini (HTTP $code • $modelName): $apiMsg")
                 }
-                throw IllegalStateException("تعذر الاتصال بـ Gemini (HTTP $code). $safeErr")
-            }
-            val root = JSONObject(responseText)
-            val candidates = root.optJSONArray("candidates")
-            val firstParts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-            val sb = StringBuilder()
-            if (firstParts != null) {
-                for (i in 0 until firstParts.length()) {
-                    val text = firstParts.optJSONObject(i)?.optString("text").orEmpty()
-                    if (text.isNotBlank()) sb.append(text)
+
+                DiagnosticLogger.log(
+                    DiagnosticCategory.AI,
+                    "REST OK HTTP $code model=$modelName (${responseText.length}B)",
+                    latency
+                )
+
+                val root = JSONObject(responseText)
+                val candidates = root.optJSONArray("candidates")
+                val firstParts = candidates?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                val sb = StringBuilder()
+                if (firstParts != null) {
+                    for (i in 0 until firstParts.length()) {
+                        val text = firstParts.optJSONObject(i)?.optString("text").orEmpty()
+                        if (text.isNotBlank()) sb.append(text)
+                    }
                 }
+                sb.toString().trim()
             }
-            sb.toString().trim()
-        } finally {
-            conn.disconnect()
+        } catch (e: IOException) {
+            val latency = System.currentTimeMillis() - callStart
+            val msg = e.localizedMessage ?: e.javaClass.simpleName
+            DiagnosticLogger.log(DiagnosticCategory.AI, "REST IO failure model=$modelName: $msg", latency)
+            throw IllegalStateException("فشل الاتصال بـ Gemini ($modelName): $msg")
         }
     }
 
@@ -369,7 +499,9 @@ class BudgetAiService(
             ensureFirebaseReady()
         }
         val startMs = System.currentTimeMillis()
-        var modelUsed = PRIMARY_MODEL
+        val primaryModel = resolveSelectedModel()
+        val fallbackModel = resolveFallbackModel(primaryModel)
+        var modelUsed = primaryModel
         var usedFallback = false
 
         // Keep only the last 6 concise turns to minimize prompt bloat & latency.
@@ -399,20 +531,22 @@ $userMessage
             val chatPromptWithSchema = "$SYSTEM_INSTRUCTION_TEXT\n\nأرجع JSON فقط بالشكل: {\"reply\": \"...\", \"actions\": [{\"type\": \"...\", \"incomeEntryId\": null, \"itemName\": null, \"categoryName\": null, \"incomeType\": null, \"amount\": null, \"delta\": null, \"colorHex\": null, \"isReceived\": null, \"isRecurring\": null, \"isInstallment\": null, \"installmentTotalMonths\": null, \"dueDayOfMonth\": null, \"applyToFutureMonths\": false}]}"
             try {
                 withTimeout(PRIMARY_TIMEOUT_MS) {
-                    callDirectGeminiRest(personalKey, PRIMARY_MODEL, "LOW", chatPromptWithSchema, parts, PRIMARY_TIMEOUT_MS)
+                    callDirectGeminiRest(personalKey, primaryModel, chatPromptWithSchema, parts)
                 }
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
-                modelUsed = FALLBACK_MODEL
+                DiagnosticLogger.log(DiagnosticCategory.AI, "Timeout on $primaryModel; falling back to $fallbackModel", System.currentTimeMillis() - startMs)
+                modelUsed = fallbackModel
                 usedFallback = true
                 withTimeout(FALLBACK_TIMEOUT_MS) {
-                    callDirectGeminiRest(personalKey, FALLBACK_MODEL, "MINIMAL", chatPromptWithSchema, parts, FALLBACK_TIMEOUT_MS)
+                    callDirectGeminiRest(personalKey, fallbackModel, chatPromptWithSchema, parts)
                 }
             } catch (e: RestTransientException) {
-                modelUsed = FALLBACK_MODEL
+                DiagnosticLogger.log(DiagnosticCategory.AI, "Transient error on $primaryModel (${e.message}); falling back to $fallbackModel", System.currentTimeMillis() - startMs)
+                modelUsed = fallbackModel
                 usedFallback = true
                 withTimeout(FALLBACK_TIMEOUT_MS) {
-                    callDirectGeminiRest(personalKey, FALLBACK_MODEL, "MINIMAL", chatPromptWithSchema, parts, FALLBACK_TIMEOUT_MS)
+                    callDirectGeminiRest(personalKey, fallbackModel, chatPromptWithSchema, parts)
                 }
             }
         } else {
@@ -462,7 +596,7 @@ $userMessage
         }
 
         val fallbackNotice = if (usedFallback) {
-            "تم التحويل تلقائياً للنموذج السريع ($FALLBACK_MODEL) لضمان سرعة الاستجابة."
+            "تم التحويل تلقائياً للنموذج السريع ($modelUsed) لضمان سرعة الاستجابة."
         } else {
             null
         }
@@ -502,7 +636,9 @@ $userMessage
             "تاريخ الإقفال الشهري هو يوم 20. الدورة المستهدفة للتطبيق هي: $targetYm. " +
             "استخرج أقساط RLOP (إن وجدت) والمعاملات بعد يوم 20 وإجمالي المستحق للدورة القادمة."
 
-        var modelUsed = PRIMARY_MODEL
+        val primaryModel = resolveSelectedModel()
+        val fallbackModel = resolveFallbackModel(primaryModel)
+        var modelUsed = primaryModel
         var usedFallback = false
 
         val rawJson = if (usingPersonalKey) {
@@ -521,20 +657,22 @@ $userMessage
             val stmtPromptWithSchema = "$STATEMENT_SYSTEM_INSTRUCTION\n\nأرجع JSON فقط بالشكل: {\"statementDueDate\": null, \"totalDueAmount\": null, \"postCutoffTotal\": null, \"rlopInstallments\": [{\"merchant\": \"...\", \"currentInstallment\": null, \"totalInstallments\": null, \"remainingMonths\": null, \"amount\": 0.0}], \"summaryAr\": \"...\"}"
             try {
                 withTimeout(STATEMENT_PRIMARY_TIMEOUT_MS) {
-                    callDirectGeminiRest(personalKey, PRIMARY_MODEL, "LOW", stmtPromptWithSchema, parts, STATEMENT_PRIMARY_TIMEOUT_MS)
+                    callDirectGeminiRest(personalKey, primaryModel, stmtPromptWithSchema, parts)
                 }
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
-                modelUsed = FALLBACK_MODEL
+                DiagnosticLogger.log(DiagnosticCategory.AI, "Statement timeout on $primaryModel; falling back to $fallbackModel", System.currentTimeMillis() - startMs)
+                modelUsed = fallbackModel
                 usedFallback = true
                 withTimeout(STATEMENT_FALLBACK_TIMEOUT_MS) {
-                    callDirectGeminiRest(personalKey, FALLBACK_MODEL, "MINIMAL", stmtPromptWithSchema, parts, STATEMENT_FALLBACK_TIMEOUT_MS)
+                    callDirectGeminiRest(personalKey, fallbackModel, stmtPromptWithSchema, parts)
                 }
             } catch (e: RestTransientException) {
-                modelUsed = FALLBACK_MODEL
+                DiagnosticLogger.log(DiagnosticCategory.AI, "Statement transient error on $primaryModel; falling back to $fallbackModel", System.currentTimeMillis() - startMs)
+                modelUsed = fallbackModel
                 usedFallback = true
                 withTimeout(STATEMENT_FALLBACK_TIMEOUT_MS) {
-                    callDirectGeminiRest(personalKey, FALLBACK_MODEL, "MINIMAL", stmtPromptWithSchema, parts, STATEMENT_FALLBACK_TIMEOUT_MS)
+                    callDirectGeminiRest(personalKey, fallbackModel, stmtPromptWithSchema, parts)
                 }
             }
         } else {

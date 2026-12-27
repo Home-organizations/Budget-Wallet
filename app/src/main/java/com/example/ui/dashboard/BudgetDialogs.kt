@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.CategoryEntity
 import com.example.data.local.MonthEntity
@@ -402,7 +403,9 @@ fun SubItemEditorDialog(
                             ) {
                                 Surface(
                                     onClick = { applyToFutureMonths = false },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp),
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (!applyToFutureMonths) MaterialTheme.colorScheme.primaryContainer else AsserTheme.colors.inputBackground,
                                     border = BorderStroke(
@@ -410,18 +413,23 @@ fun SubItemEditorDialog(
                                         if (!applyToFutureMonths) MaterialTheme.colorScheme.primary else AsserTheme.colors.cardBorder
                                     )
                                 ) {
-                                    Text(
-                                        text = "هذا الشهر فقط",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (!applyToFutureMonths) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (!applyToFutureMonths) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "هذا الشهر فقط",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (!applyToFutureMonths) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (!applyToFutureMonths) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                                 Surface(
                                     onClick = { applyToFutureMonths = true },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp),
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (applyToFutureMonths) MaterialTheme.colorScheme.primaryContainer else AsserTheme.colors.inputBackground,
                                     border = BorderStroke(
@@ -429,14 +437,17 @@ fun SubItemEditorDialog(
                                         if (applyToFutureMonths) MaterialTheme.colorScheme.primary else AsserTheme.colors.cardBorder
                                     )
                                 ) {
-                                    Text(
-                                        text = "والشهور القادمة",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (applyToFutureMonths) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (applyToFutureMonths) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "هذا الشهر وجميع الشهور القادمة",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (applyToFutureMonths) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (applyToFutureMonths) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

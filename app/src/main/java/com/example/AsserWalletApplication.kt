@@ -2,8 +2,7 @@ package com.example
 
 import android.app.Application
 import com.example.auth.AppCheckHelper
-import com.example.auth.isFirebaseReady
-import com.example.auth.isGoogleSignInConfigured
+import com.example.auth.diagnoseFirebaseState
 import com.example.diagnostics.CrashReportManager
 import com.example.diagnostics.DiagnosticCategory
 import com.example.diagnostics.DiagnosticLogger
@@ -14,15 +13,14 @@ class AsserWalletApplication : Application() {
         DiagnosticLogger.init(this)
         CrashReportManager.install(this)
 
-        val fbReady = isFirebaseReady(this)
-        val googleReady = if (fbReady) isGoogleSignInConfigured(this) else false
-        if (fbReady) {
+        val fbDiag = diagnoseFirebaseState(this)
+        if (fbDiag.firebaseReady) {
             AppCheckHelper.installIfReady(this)
         }
 
         DiagnosticLogger.log(
             DiagnosticCategory.AUTH,
-            "Startup auth state: firebaseReady=$fbReady googleSignInConfigured=$googleReady"
+            "Startup auth state: firebaseReady=${fbDiag.firebaseReady} googleSignInConfigured=${fbDiag.googleSignInReady} appId=${fbDiag.hasGoogleAppId} webClientId=${fbDiag.hasWebClientId} reason=${fbDiag.reason}"
         )
         DiagnosticLogger.log(
             DiagnosticCategory.NAV,

@@ -50,6 +50,9 @@ interface BudgetDao {
     @Query("UPDATE months SET yearMonth = :yearMonth WHERE id = :monthId")
     suspend fun updateMonthYearMonth(monthId: Long, yearMonth: String)
 
+    @Query("UPDATE months SET salaryReceived = :received, salaryReceivedDate = :receivedDate WHERE id = :monthId")
+    suspend fun updateSalaryReceived(monthId: Long, received: Boolean, receivedDate: Long?)
+
     @Query("DELETE FROM months WHERE id = :monthId")
     suspend fun deleteMonthById(monthId: Long)
 
@@ -63,14 +66,38 @@ interface BudgetDao {
     @Query("SELECT * FROM income_entries WHERE id = :entryId LIMIT 1")
     suspend fun getIncomeEntryById(entryId: Long): IncomeEntryEntity?
 
+    @Query("SELECT * FROM income_entries WHERE seriesId = :seriesId")
+    suspend fun getIncomeEntriesBySeriesId(seriesId: String): List<IncomeEntryEntity>
+
+    @Query("SELECT * FROM income_entries")
+    suspend fun getAllIncomeEntries(): List<IncomeEntryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertIncomeEntry(entry: IncomeEntryEntity): Long
+
+    @Update
+    suspend fun updateIncomeEntryEntity(entry: IncomeEntryEntity)
+
+    @Query("UPDATE income_entries SET name = :name, type = :type, amount = :amount, isReceived = :isReceived, receivedDate = :receivedDate, isRecurring = :isRecurring, seriesId = :seriesId WHERE id = :entryId")
+    suspend fun updateIncomeEntryFull(
+        entryId: Long,
+        name: String,
+        type: String,
+        amount: Double,
+        isReceived: Boolean,
+        receivedDate: Long?,
+        isRecurring: Boolean,
+        seriesId: String?
+    )
 
     @Query("UPDATE income_entries SET name = :name, type = :type, amount = :amount, isReceived = :isReceived WHERE id = :entryId")
     suspend fun updateIncomeEntry(entryId: Long, name: String, type: String, amount: Double, isReceived: Boolean)
 
     @Query("UPDATE income_entries SET isReceived = :isReceived WHERE id = :entryId")
     suspend fun updateIncomeEntryReceived(entryId: Long, isReceived: Boolean)
+
+    @Query("UPDATE income_entries SET isReceived = :isReceived, receivedDate = :receivedDate WHERE id = :entryId")
+    suspend fun updateIncomeEntryReceivedWithDate(entryId: Long, isReceived: Boolean, receivedDate: Long?)
 
     @Query("DELETE FROM income_entries WHERE id = :entryId")
     suspend fun deleteIncomeEntryById(entryId: Long)
@@ -129,6 +156,12 @@ interface BudgetDao {
 
     @Query("SELECT * FROM sub_items WHERE seriesId = :seriesId")
     suspend fun getSubItemsBySeriesId(seriesId: String): List<SubItemEntity>
+
+    @Query("SELECT * FROM sub_items")
+    suspend fun getAllSubItems(): List<SubItemEntity>
+
+    @Query("SELECT * FROM categories WHERE id = :categoryId LIMIT 1")
+    suspend fun getCategoryById(categoryId: Long): CategoryEntity?
 
     @Query("SELECT monthId FROM categories WHERE id = :categoryId LIMIT 1")
     suspend fun getMonthIdForCategory(categoryId: Long): Long?

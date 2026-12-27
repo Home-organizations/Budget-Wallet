@@ -40,12 +40,14 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.IndeterminateCheckBox
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -102,6 +104,7 @@ import com.example.util.CURRENCY_SYMBOL
 import com.example.util.formatCurrency
 import com.example.util.formatPercent
 import com.example.util.formatPlainNumberForInput
+import com.example.util.formatShortArabicDate
 import com.example.util.parseHexColor
 import com.example.util.parseLocalizedDouble
 import kotlin.math.roundToLong
@@ -122,9 +125,10 @@ fun DashboardScreen(
     onCreateMonth: (title: String, baseSalary: Double, cloneCurrent: Boolean) -> Unit,
     onBaseSalaryChange: (Double) -> Unit,
     onBaseSalaryCommitNow: (Double) -> Unit = onBaseSalaryChange,
+    onToggleSalaryReceived: (received: Boolean, dateMillis: Long?) -> Unit = { _, _ -> },
     onExtraIncentivesChange: (Double?) -> Unit,
-    onAddIncomeEntry: (name: String, type: String, amount: Double, isReceived: Boolean) -> Unit = { _, _, _, _ -> },
-    onUpdateIncomeEntry: (id: Long, name: String, type: String, amount: Double, isReceived: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onAddIncomeEntry: (name: String, type: String, amount: Double, isReceived: Boolean, isRecurring: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onUpdateIncomeEntry: (id: Long, name: String, type: String, amount: Double, isReceived: Boolean, isRecurring: Boolean, applyToFutureMonths: Boolean) -> Unit = { _, _, _, _, _, _, _ -> },
     onToggleIncomeReceived: (id: Long, isReceived: Boolean) -> Unit = { _, _ -> },
     onDeleteIncomeEntry: (Long) -> Unit = {},
     onToggleSubItemPaid: (Long) -> Unit = {},
@@ -146,6 +150,7 @@ fun DashboardScreen(
     var showFinalReportSheet by remember { mutableStateOf(false) }
     var showAddIncomeDialog by remember { mutableStateOf(false) }
     var editingIncomeEntry by remember { mutableStateOf<IncomeEntryEntity?>(null) }
+    var showSalaryDatePicker by remember { mutableStateOf(false) }
     var paymentEditingItem by remember { mutableStateOf<SubItemEntity?>(null) }
     var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
     var addingItemForCategory by remember { mutableStateOf<CategoryEntity?>(null) }
@@ -198,6 +203,10 @@ fun DashboardScreen(
                 onMonthPillClick = { showMonthPicker = true },
                 onBaseSalaryChange = onBaseSalaryChange,
                 onBaseSalaryCommitNow = onBaseSalaryCommitNow,
+                onToggleSalaryReceived = { received ->
+                    onToggleSalaryReceived(received, if (received) summary.month.salaryReceivedDate else null)
+                },
+                onPickSalaryDate = { showSalaryDatePicker = true },
                 onAddIncomeClick = { showAddIncomeDialog = true },
                 onEditIncomeClick = { entry -> editingIncomeEntry = entry },
                 onOpenFinalReport = { showFinalReportSheet = true }
@@ -357,9 +366,9 @@ fun DashboardScreen(
         IncomeEntryDialog(
             existingEntry = null,
             onDismiss = { showAddIncomeDialog = false },
-            onSave = { name, type, amount, isReceived ->
+            onSave = { name, type, amount, isReceived, isRecurring, _ ->
                 showAddIncomeDialog = false
-                onAddIncomeEntry(name, type, amount, isReceived)
+                onAddIncomeEntry(name, type, amount, isReceived, isRecurring)
             }
         )
     }
@@ -368,14 +377,27 @@ fun DashboardScreen(
         IncomeEntryDialog(
             existingEntry = entry,
             onDismiss = { editingIncomeEntry = null },
-            onSave = { name, type, amount, isReceived ->
+            onSave = { name, type, amount, isReceived, isRecurring, applyToFuture ->
                 editingIncomeEntry = null
-                onUpdateIncomeEntry(entry.id, name, type, amount, isReceived)
+                onUpdateIncomeEntry(entry.id, name, type, amount, isReceived, isRecurring, applyToFuture)
             },
             onDelete = {
                 editingIncomeEntry = null
                 onDeleteIncomeEntry(entry.id)
             }
+        )
+    }
+
+    if (showSalaryDatePicker) {
+        ArabicDatePickerModal(
+            initialLocalDateMillis = summary.month.salaryReceivedDate,
+            onDateSelected = { pickedMillis ->
+                onToggleSalaryReceived(true, pickedMillis)
+            },
+            onClearDate = {
+                onToggleSalaryReceived(summary.month.salaryReceived, null)
+            },
+            onDismiss = { showSalaryDatePicker = false }
         )
     }
 
@@ -514,6 +536,8 @@ private fun SummaryHeaderCard(
     onMonthPillClick: () -> Unit,
     onBaseSalaryChange: (Double) -> Unit,
     onBaseSalaryCommitNow: (Double) -> Unit,
+    onToggleSalaryReceived: (Boolean) -> Unit,
+    onPickSalaryDate: () -> Unit,
     onAddIncomeClick: () -> Unit,
     onEditIncomeClick: (IncomeEntryEntity) -> Unit,
     onOpenFinalReport: () -> Unit
@@ -660,11 +684,16 @@ private fun SummaryHeaderCard(
                             maxLines = 1
                         )
                         Text(
-                            text = "متوقع ${formatCurrency(summary.totalExpectedIncome)} - التزام ${formatCurrency(summary.totalCommitments)}",
+                            text = "الدخل المتوقع: ${formatCurrency(summary.totalExpectedIncome)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "الالتزامات: ${formatCurrency(summary.totalCommitments)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
                     }
                 }
@@ -696,11 +725,16 @@ private fun SummaryHeaderCard(
                             maxLines = 1
                         )
                         Text(
-                            text = "محصل ${formatCurrency(summary.actualReceivedIncome)} - مدفوع ${formatCurrency(summary.actualPaid)}",
+                            text = "المحصل فعلياً: ${formatCurrency(summary.actualReceivedIncome)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "المدفوع فعلياً: ${formatCurrency(summary.actualPaid)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
                     }
                 }
@@ -790,6 +824,84 @@ private fun SummaryHeaderCard(
                 }
             }
 
+            // Base Salary Received toggle + Receipt Date chip
+            val salaryReceived = summary.month.salaryReceived
+            val salaryAccent = if (salaryReceived) AsserTheme.colors.surplus else AsserTheme.colors.gold
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = if (salaryReceived) {
+                    AsserTheme.colors.surplusBackground
+                } else {
+                    AsserTheme.colors.inputBackground.copy(alpha = 0.85f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    salaryAccent.copy(alpha = if (salaryReceived) 0.55f else 0.38f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleSalaryReceived(!salaryReceived) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Checkbox(
+                            checked = salaryReceived,
+                            onCheckedChange = { onToggleSalaryReceived(it) },
+                            modifier = Modifier.testTag("salary_received_checkbox")
+                        )
+                        Column {
+                            Text(
+                                text = "الراتب الأساسي: تم الاستلام",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (salaryReceived) AsserTheme.colors.surplus else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (salaryReceived) "مضاف للرصيد الفعلي الكاش" else "متوقع فقط (غير مضاف للكاش الفعلي)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onPickSalaryDate,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                        border = BorderStroke(0.8.dp, salaryAccent.copy(alpha = 0.5f)),
+                        modifier = Modifier.testTag("salary_received_date_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarToday,
+                                contentDescription = "اختيار تاريخ استلام الراتب",
+                                tint = salaryAccent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = summary.month.salaryReceivedDate?.let { formatShortArabicDate(it) } ?: "تاريخ النزول",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = TABULAR_NUMS),
+                                color = salaryAccent,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
             // Chips listing all additional income entries (name + type + amount)
             if (summary.incomeEntries.isNotEmpty()) {
                 FlowRow(
@@ -819,7 +931,7 @@ private fun SummaryHeaderCard(
                                     softWrap = false
                                 )
                                 Text(
-                                    text = "${entry.name} (${entry.type})",
+                                    text = "${entry.name} (${entry.type})" + if (entry.isRecurring) " • متكرر" else "",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,

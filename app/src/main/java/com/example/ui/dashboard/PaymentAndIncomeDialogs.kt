@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,7 +41,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.data.local.IncomeEntryEntity
 import com.example.data.local.PRESET_INCOME_TYPES
 import com.example.data.local.PaymentStatus
@@ -275,7 +279,7 @@ private fun StatusChoiceChip(
 fun IncomeEntryDialog(
     existingEntry: IncomeEntryEntity?,
     onDismiss: () -> Unit,
-    onSave: (name: String, type: String, amount: Double, isReceived: Boolean) -> Unit,
+    onSave: (name: String, type: String, amount: Double, isReceived: Boolean, isRecurring: Boolean, applyToFutureMonths: Boolean) -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
     var name by remember(existingEntry) { mutableStateOf(existingEntry?.name.orEmpty()) }
@@ -288,9 +292,14 @@ fun IncomeEntryDialog(
         )
     }
     var isReceived by remember(existingEntry) {
-        mutableStateOf(existingEntry?.isReceived ?: true)
+        mutableStateOf(existingEntry?.isReceived ?: false)
     }
+    var isRecurring by remember(existingEntry) {
+        mutableStateOf(existingEntry?.isRecurring ?: false)
+    }
+    var applyToFutureMonths by remember(existingEntry) { mutableStateOf(false) }
 
+    val showScopeChoice = existingEntry != null && existingEntry.isRecurring
     val parsedAmount = parseLocalizedDouble(amountText) ?: 0.0
 
     AlertDialog(
@@ -304,7 +313,10 @@ fun IncomeEntryDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -388,6 +400,94 @@ fun IncomeEntryDialog(
                     }
                 }
 
+                // Recurring monthly income checkbox
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = AsserTheme.colors.inputBackground,
+                    border = BorderStroke(1.dp, AsserTheme.colors.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { isRecurring = !isRecurring }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = isRecurring,
+                            onCheckedChange = { isRecurring = it },
+                            modifier = Modifier.testTag("income_recurring_checkbox")
+                        )
+                        Text(
+                            text = "دخل / حافز شهري متكرر تلقائياً",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+
+                if (showScopeChoice) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "نطاق تطبيق التعديل:",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                onClick = { applyToFutureMonths = false },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (!applyToFutureMonths) MaterialTheme.colorScheme.primaryContainer else AsserTheme.colors.inputBackground,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (!applyToFutureMonths) MaterialTheme.colorScheme.primary else AsserTheme.colors.cardBorder
+                                )
+                            ) {
+                                Text(
+                                    text = "هذا الشهر فقط",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (!applyToFutureMonths) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (!applyToFutureMonths) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp)
+                                )
+                            }
+                            Surface(
+                                onClick = { applyToFutureMonths = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (applyToFutureMonths) MaterialTheme.colorScheme.primaryContainer else AsserTheme.colors.inputBackground,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (applyToFutureMonths) MaterialTheme.colorScheme.primary else AsserTheme.colors.cardBorder
+                                )
+                            ) {
+                                Text(
+                                    text = "هذا الشهر وجميع الشهور القادمة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (applyToFutureMonths) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (applyToFutureMonths) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (existingEntry != null && onDelete != null) {
                     OutlinedButton(
                         onClick = onDelete,
@@ -412,7 +512,14 @@ fun IncomeEntryDialog(
             Button(
                 onClick = {
                     if (name.isNotBlank() && parsedAmount > 0.0) {
-                        onSave(name.trim(), selectedType, parsedAmount, isReceived)
+                        onSave(
+                            name.trim(),
+                            selectedType,
+                            parsedAmount,
+                            isReceived,
+                            isRecurring,
+                            applyToFutureMonths
+                        )
                     }
                 },
                 enabled = name.isNotBlank() && parsedAmount > 0.0,

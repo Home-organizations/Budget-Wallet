@@ -86,6 +86,39 @@ class BudgetRepository(
         )
     }
 
+    suspend fun setSalaryReceived(
+        monthId: Long,
+        received: Boolean,
+        receivedDate: Long? = null
+    ) = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val resolvedDate = if (received) (receivedDate ?: System.currentTimeMillis()) else null
+        dao.updateSalaryReceived(monthId, received, resolvedDate)
+        DiagnosticLogger.log(
+            DiagnosticCategory.DB,
+            "Base salary month #$monthId received=$received date=${resolvedDate != null}",
+            System.currentTimeMillis() - start
+        )
+    }
+
+    /**
+     * One-time safe migration repair: resets future cycles (>= 2027-01) that were
+     * erroneously marked salaryReceived=true with no explicit receipt date.
+     */
+    suspend fun resetFutureUnreceivedSalariesOnce() = withContext(Dispatchers.IO) {
+        val months = dao.getAllMonthsOrdered()
+        for (m in months) {
+            val ym = m.yearMonth?.takeIf { isValidYearMonth(it) } ?: inferYearMonthFromTitle(m.title)
+            if (ym != null && ym >= "2027-01" && m.salaryReceived && m.salaryReceivedDate == null) {
+                dao.updateSalaryReceived(m.id, false, null)
+                DiagnosticLogger.log(
+                    DiagnosticCategory.DB,
+                    "Reset future month $ym salaryReceived=false (awaiting actual receipt)"
+                )
+            }
+        }
+    }
+
     /**
      * Replaces (never accumulates) the exact work-incentives income entry.
      */
@@ -175,22 +208,27 @@ class BudgetRepository(
         name: String,
         type: String,
         amount: Double,
-        isReceived: Boolean = true
+        isReceived: Boolean = false,
+        isRecurring: Boolean = false
     ): Long = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
         val safe = max(0.0, amount)
+        val series = if (isRecurring) "inc_series_${UUID.randomUUID().toString().take(8)}" else null
         val id = dao.insertIncomeEntry(
             IncomeEntryEntity(
                 monthId = monthId,
                 name = name.trim().ifEmpty { "دخل إضافي" },
                 type = type.trim().ifEmpty { "دخل متنوع" },
                 amount = safe,
-                isReceived = isReceived
+                isReceived = isReceived,
+                receivedDate = if (isReceived) System.currentTimeMillis() else null,
+                isRecurring = isRecurring,
+                seriesId = series
             )
         )
         DiagnosticLogger.log(
             DiagnosticCategory.DB,
-            "Added income entry: $name (${formatCurrency(safe)}) recv=$isReceived",
+            "Added income entry: $name (${formatCurrency(safe)}) recv=$isReceived rec=$isRecurring",
             System.currentTimeMillis() - start
         )
         id
@@ -201,22 +239,99 @@ class BudgetRepository(
         name: String,
         type: String,
         amount: Double,
-        isReceived: Boolean = true
+        isReceived: Boolean = false,
+        isRecurring: Boolean = false,
+        applyToFutureMonths: Boolean = false
     ) = withContext(Dispatchers.IO) {
+        val existing = dao.getIncomeEntryById(entryId) ?: return@withContext
         val safe = max(0.0, amount)
-        dao.updateIncomeEntry(
+        val cleanName = name.trim().ifEmpty { "دخل إضافي" }
+        val cleanType = type.trim().ifEmpty { "دخل متنوع" }
+        val series = if (isRecurring) {
+            existing.seriesId ?: "inc_series_${UUID.randomUUID().toString().take(8)}"
+        } else {
+            null
+        }
+        val receivedDate = if (isReceived) (existing.receivedDate ?: System.currentTimeMillis()) else null
+        dao.updateIncomeEntryFull(
             entryId = entryId,
-            name = name.trim().ifEmpty { "دخل إضافي" },
-            type = type.trim().ifEmpty { "دخل متنوع" },
+            name = cleanName,
+            type = cleanType,
             amount = safe,
-            isReceived = isReceived
+            isReceived = isReceived,
+            receivedDate = receivedDate,
+            isRecurring = isRecurring,
+            seriesId = series
         )
-        DiagnosticLogger.log(DiagnosticCategory.DB, "Updated income entry: $name recv=$isReceived")
+        if (applyToFutureMonths && series != null) {
+            propagateIncomeSeriesUpdate(
+                sourceMonthId = existing.monthId,
+                seriesId = series,
+                name = cleanName,
+                type = cleanType,
+                amount = safe,
+                isRecurring = isRecurring
+            )
+        }
+        DiagnosticLogger.log(
+            DiagnosticCategory.DB,
+            "Updated income entry: $cleanName recv=$isReceived rec=$isRecurring future=$applyToFutureMonths"
+        )
+    }
+
+    private suspend fun propagateIncomeSeriesUpdate(
+        sourceMonthId: Long,
+        seriesId: String,
+        name: String,
+        type: String,
+        amount: Double,
+        isRecurring: Boolean
+    ) {
+        val sourceMonth = dao.getMonthById(sourceMonthId) ?: return
+        val sourceYm = sourceMonth.yearMonth?.takeIf { isValidYearMonth(it) }
+            ?: inferYearMonthFromTitle(sourceMonth.title)
+            ?: return
+        val futureMonths = dao.getAllMonthsOrdered().filter { m ->
+            if (m.id == sourceMonthId) return@filter false
+            val mYm = m.yearMonth?.takeIf { isValidYearMonth(it) } ?: inferYearMonthFromTitle(m.title)
+            mYm != null && mYm > sourceYm
+        }
+        if (futureMonths.isEmpty()) return
+        val siblings = dao.getIncomeEntriesBySeriesId(seriesId)
+        for (fm in futureMonths) {
+            val match = siblings.find { it.monthId == fm.id }
+            if (match != null) {
+                dao.updateIncomeEntryFull(
+                    entryId = match.id,
+                    name = name,
+                    type = type,
+                    amount = amount,
+                    isReceived = match.isReceived,
+                    receivedDate = match.receivedDate,
+                    isRecurring = isRecurring,
+                    seriesId = seriesId
+                )
+            } else if (isRecurring) {
+                dao.insertIncomeEntry(
+                    IncomeEntryEntity(
+                        monthId = fm.id,
+                        name = name,
+                        type = type,
+                        amount = amount,
+                        isReceived = false,
+                        receivedDate = null,
+                        isRecurring = true,
+                        seriesId = seriesId
+                    )
+                )
+            }
+        }
     }
 
     suspend fun setIncomeEntryReceived(entryId: Long, isReceived: Boolean) =
         withContext(Dispatchers.IO) {
-            dao.updateIncomeEntryReceived(entryId, isReceived)
+            val resolvedDate = if (isReceived) System.currentTimeMillis() else null
+            dao.updateIncomeEntryReceivedWithDate(entryId, isReceived, resolvedDate)
             DiagnosticLogger.log(DiagnosticCategory.DB, "Income entry #$entryId received=$isReceived")
         }
 
@@ -250,12 +365,16 @@ class BudgetRepository(
                 title = title.trim().ifEmpty { buildCycleTitleFromYearMonth(resolvedYm) },
                 monthlyIncome = max(0.0, income),
                 extraIncentives = extraIncentives?.let { max(0.0, it) },
-                yearMonth = resolvedYm
+                yearMonth = resolvedYm,
+                salaryReceived = false,
+                salaryReceivedDate = null
             )
         )
+        // Automatically carry over recurring incomes, recurring expenses & active installments from prior cycles.
+        ensureRecurringCarriedOverToMonth(id)
         DiagnosticLogger.log(
             DiagnosticCategory.DB,
-            "Created month: $title ($resolvedYm)",
+            "Created month: $title ($resolvedYm) salaryReceived=false",
             System.currentTimeMillis() - start
         )
         id
@@ -291,13 +410,39 @@ class BudgetRepository(
                 title = resolvedTitle,
                 monthlyIncome = max(0.0, newIncome ?: source.monthlyIncome),
                 extraIncentives = null,
-                yearMonth = targetYm
+                yearMonth = targetYm,
+                salaryReceived = false,
+                salaryReceivedDate = null
             )
         )
 
         var rolledRecurring = 0
+        var rolledIncomes = 0
         var rolledInstallments = 0
         var skippedCompleted = 0
+
+        // Carry over recurring income entries (e.g., recurring incentives/extra income) as unreceived
+        val sourceIncomes = dao.getIncomeEntriesForMonth(sourceMonthId)
+        for (inc in sourceIncomes) {
+            if (!inc.isRecurring) continue
+            val series = inc.seriesId ?: "inc_series_${UUID.randomUUID().toString().take(8)}"
+            if (inc.seriesId == null) {
+                dao.updateIncomeEntryEntity(inc.copy(seriesId = series))
+            }
+            dao.insertIncomeEntry(
+                IncomeEntryEntity(
+                    monthId = newMonthId,
+                    name = inc.name,
+                    type = inc.type,
+                    amount = inc.amount,
+                    isReceived = false,
+                    receivedDate = null,
+                    isRecurring = true,
+                    seriesId = series
+                )
+            )
+            rolledIncomes++
+        }
 
         val sourceCategories = dao.getCategoriesForMonth(sourceMonthId)
         for (cat in sourceCategories) {
@@ -382,10 +527,134 @@ class BudgetRepository(
 
         DiagnosticLogger.log(
             DiagnosticCategory.DB,
-            "Cloned -> $targetYm (recurring=$rolledRecurring, inst=$rolledInstallments, ended=$skippedCompleted)",
+            "Cloned -> $targetYm (incomes=$rolledIncomes, recurring=$rolledRecurring, inst=$rolledInstallments, ended=$skippedCompleted)",
             System.currentTimeMillis() - start
         )
         newMonthId
+    }
+
+    /**
+     * Ensures recurring incomes, recurring commitments, and active installments from the nearest
+     * earlier cycle exist inside [targetMonthId] whenever the user creates or opens a future month.
+     * Deduplicates strictly by `seriesId` and respects remaining installment durations.
+     */
+    suspend fun ensureRecurringCarriedOverToMonth(targetMonthId: Long) = withContext(Dispatchers.IO) {
+        val targetMonth = dao.getMonthById(targetMonthId) ?: return@withContext
+        val targetYm = targetMonth.yearMonth?.takeIf { isValidYearMonth(it) }
+            ?: inferYearMonthFromTitle(targetMonth.title)
+            ?: return@withContext
+
+        val earlierMonths = dao.getAllMonthsOrdered().filter { m ->
+            if (m.id == targetMonthId) return@filter false
+            val mYm = m.yearMonth?.takeIf { isValidYearMonth(it) } ?: inferYearMonthFromTitle(m.title)
+            mYm != null && mYm < targetYm
+        }.sortedByDescending { m ->
+            m.yearMonth?.takeIf { isValidYearMonth(it) } ?: inferYearMonthFromTitle(m.title) ?: ""
+        }
+        if (earlierMonths.isEmpty()) return@withContext
+
+        val targetIncomes = dao.getIncomeEntriesForMonth(targetMonthId)
+        val existingIncomeSeries = targetIncomes.mapNotNull { it.seriesId }.toMutableSet()
+        val targetItems = dao.getSubItemsForMonth(targetMonthId)
+        val existingItemSeries = targetItems.mapNotNull { it.seriesId }.toMutableSet()
+        val targetCategories = dao.getCategoriesForMonth(targetMonthId).toMutableList()
+
+        // 1. Recurring Income & Incentives
+        for (srcMonth in earlierMonths) {
+            val srcIncomes = dao.getIncomeEntriesForMonth(srcMonth.id)
+            for (inc in srcIncomes) {
+                if (!inc.isRecurring) continue
+                val series = inc.seriesId ?: "inc_series_${UUID.randomUUID().toString().take(8)}"
+                if (inc.seriesId == null) {
+                    dao.updateIncomeEntryEntity(inc.copy(seriesId = series))
+                }
+                if (existingIncomeSeries.add(series)) {
+                    dao.insertIncomeEntry(
+                        IncomeEntryEntity(
+                            monthId = targetMonthId,
+                            name = inc.name,
+                            type = inc.type,
+                            amount = inc.amount,
+                            isReceived = false,
+                            receivedDate = null,
+                            isRecurring = true,
+                            seriesId = series
+                        )
+                    )
+                }
+            }
+        }
+
+        // 2. Recurring Commitments & Active Installments
+        for (srcMonth in earlierMonths) {
+            val srcYm = srcMonth.yearMonth?.takeIf { isValidYearMonth(it) }
+                ?: inferYearMonthFromTitle(srcMonth.title)
+                ?: continue
+            val monthDelta = monthsBetweenYearMonths(srcYm, targetYm) ?: continue
+            if (monthDelta <= 0) continue
+
+            val srcCats = dao.getCategoriesForMonth(srcMonth.id)
+            for (srcCat in srcCats) {
+                val srcItems = dao.getSubItemsForCategory(srcCat.id)
+                for (item in srcItems) {
+                    if (!item.isRecurring && !item.isInstallment) continue
+                    val series = item.seriesId ?: "series_${UUID.randomUUID().toString().take(8)}"
+                    if (item.seriesId == null) {
+                        dao.updateSubItem(item.copy(seriesId = series))
+                    }
+                    if (series in existingItemSeries) continue
+
+                    val nextRemaining: Int? = if (item.isInstallment) {
+                        val baseRem = item.installmentRemainingMonths ?: item.installmentTotalMonths ?: 0
+                        val rem = baseRem - monthDelta
+                        if (rem < 1) {
+                            existingItemSeries.add(series) // Completed before targetYm
+                            continue
+                        }
+                        rem
+                    } else null
+
+                    val targetCat = targetCategories.find { normalizeArabic(it.name) == normalizeArabic(srcCat.name) }
+                        ?: run {
+                            val newCatId = dao.insertCategory(
+                                CategoryEntity(
+                                    monthId = targetMonthId,
+                                    name = srcCat.name,
+                                    colorHex = srcCat.colorHex,
+                                    sortOrder = targetCategories.size,
+                                    isExpanded = srcCat.isExpanded
+                                )
+                            )
+                            CategoryEntity(
+                                id = newCatId,
+                                monthId = targetMonthId,
+                                name = srcCat.name,
+                                colorHex = srcCat.colorHex,
+                                sortOrder = targetCategories.size,
+                                isExpanded = srcCat.isExpanded
+                            ).also { targetCategories.add(it) }
+                        }
+
+                    val existingCatItems = dao.getSubItemsForCategory(targetCat.id)
+                    dao.insertSubItem(
+                        item.copy(
+                            id = 0L,
+                            categoryId = targetCat.id,
+                            sortOrder = existingCatItems.size,
+                            paidAmount = 0.0,
+                            isMarkedPaid = false,
+                            paidDate = null,
+                            installmentRemainingMonths = nextRemaining,
+                            installmentEndMonth = if (item.isInstallment) {
+                                item.installmentEndMonth ?: computeInstallmentEndMonth(targetYm, nextRemaining)
+                            } else null,
+                            seriesId = series
+                        )
+                    )
+                    existingItemSeries.add(series)
+                }
+            }
+        }
     }
 
     suspend fun deleteMonth(monthId: Long): Long? = withContext(Dispatchers.IO) {
@@ -589,9 +858,27 @@ class BudgetRepository(
 
         val siblingRows = dao.getSubItemsBySeriesId(seriesId)
         for (futureMonth in futureMonths) {
+            val futureYm = futureMonth.yearMonth?.takeIf { isValidYearMonth(it) }
+                ?: inferYearMonthFromTitle(futureMonth.title)
+                ?: continue
+            val monthDelta = monthsBetweenYearMonths(sourceYearMonth, futureYm) ?: continue
+            val computedRemaining = if (updatedTemplate.isInstallment) {
+                val baseRem = updatedTemplate.installmentRemainingMonths
+                    ?: updatedTemplate.installmentTotalMonths
+                    ?: 0
+                baseRem - monthDelta
+            } else null
+
             val futureMonthCategories = dao.getCategoriesForMonth(futureMonth.id)
             val catIds = futureMonthCategories.map { it.id }.toSet()
             val match = siblingRows.find { it.categoryId in catIds } ?: continue
+
+            if (updatedTemplate.isInstallment && computedRemaining != null && computedRemaining < 1) {
+                // Installment shortened and already completed before this future month.
+                dao.deleteSubItemById(match.id)
+                continue
+            }
+
             val nextPaid = if (match.isMarkedPaid) updatedTemplate.amount else match.paidAmount.coerceIn(0.0, updatedTemplate.amount)
             dao.updateSubItem(
                 match.copy(
@@ -602,6 +889,10 @@ class BudgetRepository(
                     isRecurring = updatedTemplate.isRecurring,
                     isInstallment = updatedTemplate.isInstallment,
                     installmentTotalMonths = updatedTemplate.installmentTotalMonths,
+                    installmentRemainingMonths = computedRemaining,
+                    installmentEndMonth = if (updatedTemplate.isInstallment) {
+                        updatedTemplate.installmentEndMonth ?: computeInstallmentEndMonth(futureYm, computedRemaining)
+                    } else null,
                     dueDayOfMonth = updatedTemplate.dueDayOfMonth
                 )
             )

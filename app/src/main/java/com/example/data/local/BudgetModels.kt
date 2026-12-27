@@ -66,6 +66,17 @@ fun addMonths(yearMonth: String, monthsToAdd: Int): String? {
 
 fun nextYearMonth(yearMonth: String): String? = addMonths(yearMonth, 1)
 
+fun monthsBetweenYearMonths(fromYm: String?, toYm: String?): Int? {
+    val fromMatch = fromYm?.trim()?.let { YEAR_MONTH_REGEX.matchEntire(it) } ?: return null
+    val toMatch = toYm?.trim()?.let { YEAR_MONTH_REGEX.matchEntire(it) } ?: return null
+    val fy = fromMatch.groupValues[1].toIntOrNull() ?: return null
+    val fm = fromMatch.groupValues[2].toIntOrNull() ?: return null
+    val ty = toMatch.groupValues[1].toIntOrNull() ?: return null
+    val tm = toMatch.groupValues[2].toIntOrNull() ?: return null
+    if (fm !in 1..12 || tm !in 1..12) return null
+    return (ty * 12 + (tm - 1)) - (fy * 12 + (fm - 1))
+}
+
 fun formatYearMonthArabic(yearMonth: String?): String? {
     val match = yearMonth?.trim()?.let { YEAR_MONTH_REGEX.matchEntire(it) } ?: return null
     val year = match.groupValues[1].toIntOrNull() ?: return null
@@ -131,7 +142,7 @@ fun SubItemEntity.installmentDisplayLabel(): String? {
         null
     }
     val progressText = when {
-        current != null && total != null -> "قسط $current/$total"
+        current != null && total != null -> "قسط $current من $total"
         remaining != null -> "متبقي $remaining شهر"
         total != null -> "$total أقساط"
         else -> "قسط"
@@ -200,7 +211,8 @@ fun buildBudgetSummary(
     val pendingExtra = max(0.0, extra - effectiveReceivedExtra)
 
     val totalExpectedIncome = baseSalary + extra
-    val actualReceivedIncome = baseSalary + effectiveReceivedExtra
+    val effectiveReceivedBaseSalary = if (month.salaryReceived) baseSalary else 0.0
+    val actualReceivedIncome = effectiveReceivedBaseSalary + effectiveReceivedExtra
     val expectedBalance = totalExpectedIncome - totalCommitments
     val ratio = if (totalExpectedIncome > 0.0) (expectedBalance / totalExpectedIncome) * 100.0 else 0.0
 
